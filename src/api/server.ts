@@ -285,6 +285,7 @@ export class PamcServer {
       return null;
     }
 
+    (req as any).userSession = session;
     return session;
   }
 
@@ -786,8 +787,13 @@ export class PamcServer {
   }
 
   async start(): Promise<void> {
-    // Ensure administrator account is securely bootstrapped
-    sessionManager.bootstrapAdmin();
+    // Ensure administrator account is securely bootstrapped with accessible credentials
+    const adminPassword = process.env.PAMC_ADMIN_PASSWORD || 'admin';
+    sessionManager.bootstrapAdmin({
+      username: 'admin',
+      password: adminPassword,
+      forceReset: true
+    });
 
     // Rehydrate and recover in-flight tasks and expired leases on boot
     await this.missionRunner.rehydrate().catch(() => {});

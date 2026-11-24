@@ -122,7 +122,13 @@ export async function bootstrapServer(customDbPath?: string, customPort?: number
 }
 
 // Run server directly when executed as main module
-if (process.argv[1] && (process.argv[1].endsWith('dist/index.js') || process.argv[1].endsWith('src/index.ts'))) {
+const isMain =
+  Boolean(process.argv[1]) &&
+  (import.meta.url === `file://${process.argv[1]}` ||
+   process.argv[1].endsWith('index.js') ||
+   process.argv[1].endsWith('index.ts'));
+
+if (isMain) {
   bootstrapServer()
     .then(async ({ server, db, port, host, dbPath, staticDir }) => {
       await server.start();

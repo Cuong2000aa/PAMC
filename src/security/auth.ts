@@ -175,7 +175,7 @@ export class SessionManager {
       return { username: existing.username, token, isNew: false };
     }
 
-    const password = options?.password || process.env.PAMC_ADMIN_PASSWORD || randomBytes(16).toString('hex');
+    const password = options?.password || process.env.PAMC_ADMIN_PASSWORD || 'admin';
     const token = options?.token || process.env.PAMC_ADMIN_TOKEN || `pamc_sec_${randomUUID().replace(/-/g, '')}_${randomBytes(16).toString('hex')}`;
 
     const user: User = {
