@@ -7,6 +7,7 @@
 import * as readline from 'node:readline';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { SQLiteDatabase, type IDatabase } from '../db/database.js';
 import {
   ProjectRepository,
@@ -38,6 +39,22 @@ export class CursorDbMcpServer {
   private role: Role = 'operator';
   private environment: 'development' | 'production' = 'development';
 
+  private static resolveDefaultDbPath(): string {
+    if (process.env.PAMC_DB_PATH) {
+      return path.resolve(process.env.PAMC_DB_PATH);
+    }
+    try {
+      let cur = path.dirname(fileURLToPath(import.meta.url));
+      while (cur !== path.dirname(cur)) {
+        if (fs.existsSync(path.join(cur, 'package.json'))) {
+          return path.join(cur, 'data', 'pamc.db');
+        }
+        cur = path.dirname(cur);
+      }
+    } catch {}
+    return path.resolve(process.cwd(), 'data', 'pamc.db');
+  }
+
   constructor(options?: {
     dbPath?: string;
     db?: IDatabase;
@@ -47,7 +64,7 @@ export class CursorDbMcpServer {
     if (options?.db) {
       this.db = options.db;
     } else {
-      const dbPath = options?.dbPath || process.env.PAMC_DB_PATH || path.resolve(process.cwd(), 'data', 'pamc.db');
+      const dbPath = options?.dbPath || CursorDbMcpServer.resolveDefaultDbPath();
       this.db = new SQLiteDatabase(dbPath);
       this.db.runMigrations();
     }
