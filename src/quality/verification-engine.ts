@@ -190,7 +190,7 @@ export class QualityVerificationEngine {
       ? `SECRET_DETECTION FAILED: ${secretDetail}`
       : `SECRET_DETECTION PASSED. Normalized diff hash: ${diffHash}`;
 
-    return this.qualityRepo.recordCheck({
+    const result = this.qualityRepo.recordCheck({
       taskId: params.taskId,
       projectId: params.projectId,
       commitSha: params.commitSha,
@@ -200,6 +200,17 @@ export class QualityVerificationEngine {
       exitCode: foundSecret ? 1 : 0,
       outputSummary: summary
     });
+
+    this.auditRepo.log(
+      'system',
+      'SYSTEM',
+      'EXECUTE_QUALITY_CHECK',
+      'quality_checks',
+      result.id,
+      { checkType: 'SECRET_DETECTION', status }
+    );
+
+    return result;
   }
 
   /**
