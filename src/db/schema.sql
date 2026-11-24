@@ -18,6 +18,29 @@ CREATE TABLE IF NOT EXISTS projects (
     updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS missions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    status TEXT NOT NULL DEFAULT 'DRAFT',
+    priority TEXT NOT NULL DEFAULT 'MEDIUM',
+    risk_level TEXT NOT NULL DEFAULT 'MEDIUM',
+    acceptance_criteria TEXT NOT NULL DEFAULT '[]', -- JSON array
+    planned_task_ids TEXT NOT NULL DEFAULT '[]',    -- JSON array
+    git_branch TEXT,
+    delivery_url TEXT,
+    pr_number INTEGER,
+    context TEXT NOT NULL DEFAULT '{}',             -- JSON object
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_missions_status ON missions(status);
+CREATE INDEX IF NOT EXISTS idx_missions_project ON missions(project_id);
+
 CREATE TABLE IF NOT EXISTS agents (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -38,6 +61,7 @@ CREATE TABLE IF NOT EXISTS agents (
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
+    mission_id TEXT,
     title TEXT NOT NULL,
     description TEXT,
     status TEXT NOT NULL DEFAULT 'BACKLOG',
@@ -51,6 +75,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     dependencies TEXT NOT NULL DEFAULT '[]',         -- JSON array
     acceptance_criteria TEXT NOT NULL DEFAULT '[]',  -- JSON array
     files_affected TEXT NOT NULL DEFAULT '[]',       -- JSON array
+    scope_policy TEXT DEFAULT 'STRICT_ALLOWLIST',
     git_branch TEXT,
     workspace_path TEXT,
     execution_logs TEXT NOT NULL DEFAULT '[]',       -- JSON array
@@ -58,6 +83,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY(mission_id) REFERENCES missions(id) ON DELETE SET NULL,
     FOREIGN KEY(assigned_agent_id) REFERENCES agents(id) ON DELETE SET NULL
 );
 

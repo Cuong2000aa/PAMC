@@ -76,6 +76,10 @@
         <a href="#overview" data-screen="overview" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition active">
           <i class="fa-solid fa-gauge-high w-4 text-center"></i> <span>1. Overview Dashboard</span>
         </a>
+        <!-- Missions & Planning -->
+        <a href="#missions" data-screen="missions" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-sitemap w-4 text-center text-amber-400"></i> <span>Missions & Planning</span>
+        </a>
         <!-- 2. Projects -->
         <a href="#projects" data-screen="projects" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
           <i class="fa-solid fa-folder-tree w-4 text-center"></i> <span>2. Projects</span>
@@ -176,6 +180,7 @@
     const state = {
       currentScreen: 'overview',
       projects: [],
+      missions: [],
       tasks: [],
       agents: [],
       workflows: [],
@@ -239,8 +244,9 @@
     // Refresh core state
     async function refreshData() {
       try {
-        const [projects, tasks, agents, workflows, locks, integrations] = await Promise.all([
+        const [projects, missions, tasks, agents, workflows, locks, integrations] = await Promise.all([
           api('/api/projects').catch(() => []),
+          api('/api/missions').catch(() => []),
           api('/api/tasks').catch(() => []),
           api('/api/agents').catch(() => []),
           api('/api/workflows').catch(() => []),
@@ -248,6 +254,7 @@
           api('/api/integrations').catch(() => [])
         ]);
         state.projects = projects;
+        state.missions = missions;
         state.tasks = tasks;
         state.agents = agents;
         state.workflows = workflows;
@@ -274,6 +281,9 @@
       switch (state.currentScreen) {
         case 'overview':
           renderOverview(c);
+          break;
+        case 'missions':
+          renderMissions(c);
           break;
         case 'projects':
           renderProjects(c);
@@ -337,7 +347,7 @@
     // 1. OVERVIEW DASHBOARD
     function renderOverview(c) {
       const activeTasks = state.tasks.filter(t => t.status === 'IN_PROGRESS' || t.status === 'ASSIGNED');
-      const verifiedTasks = state.tasks.filter(t => t.status === 'VERIFIED' || t.status === 'DONE');
+      const verifiedTasks = state.tasks.filter(t => t.status === 'VERIFIED' || t.status === 'DONE' || t.status === 'DELIVERED');
       const blockedTasks = state.tasks.filter(t => t.status === 'BLOCKED' || t.status === 'FAILED');
 
       c.innerHTML = `
@@ -346,13 +356,29 @@
             <h1 class="text-2xl font-bold tracking-tight text-white">Engineering Mission Control</h1>
             <p class="text-xs text-slate-400 mt-1">Autonomous multi-agent orchestration, quality gates, and git coordination plane</p>
           </div>
-          <button onclick="openCreateTaskModal()" class="px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 font-medium text-xs text-white shadow-lg shadow-brand-500/20 transition flex items-center gap-2">
-            <i class="fa-solid fa-plus"></i> Create Task
-          </button>
+          <div class="flex items-center gap-3">
+            <button onclick="navigate('missions')" class="px-3 py-2 rounded-lg bg-amber-600/20 text-amber-400 hover:bg-amber-600/30 border border-amber-500/30 font-medium text-xs transition flex items-center gap-2">
+              <i class="fa-solid fa-sitemap"></i> Missions (${state.missions.length})
+            </button>
+            <button onclick="openCreateMissionModal()" class="px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 font-medium text-xs text-white shadow-lg shadow-amber-500/20 transition flex items-center gap-2">
+              <i class="fa-solid fa-flag-checkered"></i> Launch Mission
+            </button>
+            <button onclick="openCreateTaskModal()" class="px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 font-medium text-xs text-white shadow-lg shadow-brand-500/20 transition flex items-center gap-2">
+              <i class="fa-solid fa-plus"></i> Create Task
+            </button>
+          </div>
         </div>
 
         <!-- Metric Cards -->
-        <div class="grid grid-cols-4 gap-4">
+        <div class="grid grid-cols-5 gap-4">
+          <div class="p-4 rounded-xl bg-slate-900 border border-slate-800">
+            <div class="flex items-center justify-between text-slate-400 text-xs">
+              <span>Active Missions</span>
+              <i class="fa-solid fa-flag-checkered text-amber-400"></i>
+            </div>
+            <div class="text-3xl font-bold mt-2 text-white">${state.missions.filter(m => m.status !== 'DELIVERED' && m.status !== 'CANCELLED').length} <span class="text-xs text-slate-500 font-normal">/ ${state.missions.length}</span></div>
+            <div class="text-[10px] text-amber-400 mt-1 font-mono">${state.missions.filter(m => m.status === 'DELIVERED').length} delivered</div>
+          </div>
           <div class="p-4 rounded-xl bg-slate-900 border border-slate-800">
             <div class="flex items-center justify-between text-slate-400 text-xs">
               <span>Active Agents</span>
@@ -428,6 +454,137 @@
             </div>
           </div>
         </div>
+      `;
+    }
+
+    // MISSIONS & PLANNING SCREEN
+    function renderMissions(c) {
+      c.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div>
+            <h1 class="text-xl font-bold text-white">Missions & Technical Planning</h1>
+            <p class="text-xs text-slate-400 mt-1">Multi-agent autonomous engineering missions, automatic technical decomposition (DAG), and review delivery</p>
+          </div>
+          <div class="flex items-center gap-3">
+            <button onclick="refreshData()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 font-medium flex items-center gap-2">
+              <i class="fa-solid fa-rotate"></i> Refresh
+            </button>
+            <button onclick="openCreateMissionModal()" class="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium flex items-center gap-2 shadow-lg shadow-brand-500/20">
+              <i class="fa-solid fa-plus"></i> New Mission
+            </button>
+          </div>
+        </div>
+
+        ${state.missions.length === 0 ? `
+          <div class="p-8 rounded-xl bg-slate-900 border border-slate-800 text-center space-y-3">
+            <div class="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center mx-auto text-amber-400 text-xl">
+              <i class="fa-solid fa-flag-checkered"></i>
+            </div>
+            <h3 class="font-bold text-white text-sm">No Missions Configured</h3>
+            <p class="text-xs text-slate-400 max-w-md mx-auto">Create an autonomous engineering mission to trigger repository profiling, technical task decomposition, agent assignment, and quality-gated delivery.</p>
+            <button onclick="openCreateMissionModal()" class="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs font-medium text-white inline-flex items-center gap-2">
+              <i class="fa-solid fa-plus"></i> Launch First Mission
+            </button>
+          </div>
+        ` : `
+          <div class="space-y-6">
+            ${state.missions.map(m => {
+              const missionTasks = state.tasks.filter(t => t.missionId === m.id);
+              const project = state.projects.find(p => p.id === m.projectId);
+              return `
+                <div class="p-6 rounded-xl bg-slate-900 border border-slate-800 space-y-5">
+                  <div class="flex items-start justify-between">
+                    <div>
+                      <div class="flex items-center gap-3">
+                        <span class="text-lg font-bold text-white">${m.title}</span>
+                        <span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium ${getStatusBadge(m.status)}">${m.status}</span>
+                        <span class="text-xs font-mono text-slate-400 px-2 py-0.5 rounded bg-slate-800 border border-slate-700">branch: ${m.targetBranch}</span>
+                      </div>
+                      <p class="text-xs text-slate-400 mt-1">${m.description || 'No description provided.'}</p>
+                      <div class="text-[10px] text-slate-500 font-mono mt-1">Project: ${project ? project.name : m.projectId} &bull; ID: ${m.id}</div>
+                    </div>
+                    <div class="flex items-center gap-2">
+                      ${m.status === 'DRAFT' ? `
+                        <button onclick="triggerPlanMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium flex items-center gap-1.5">
+                          <i class="fa-solid fa-sitemap"></i> Decompose & Plan
+                        </button>
+                      ` : ''}
+                      <button onclick="triggerSyncMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 border border-slate-700 font-medium flex items-center gap-1.5">
+                        <i class="fa-solid fa-rotate"></i> Sync DAG
+                      </button>
+                      ${m.status !== 'DELIVERED' ? `
+                        <button onclick="triggerDeliverMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white font-medium flex items-center gap-1.5">
+                          <i class="fa-solid fa-code-pull-request"></i> Deliver (PR)
+                        </button>
+                      ` : `
+                        <span class="px-3 py-1 rounded-lg bg-emerald-500/20 text-emerald-400 text-xs font-mono border border-emerald-500/30">
+                          <i class="fa-solid fa-check-double"></i> DELIVERED
+                        </span>
+                      `}
+                    </div>
+                  </div>
+
+                  <!-- Task DAG Visualizer -->
+                  <div class="space-y-3 pt-3 border-t border-slate-800">
+                    <div class="flex items-center justify-between">
+                      <h4 class="text-xs font-bold uppercase tracking-wider text-slate-300 font-mono flex items-center gap-2">
+                        <i class="fa-solid fa-network-wired text-brand-400"></i> Execution Task DAG (${missionTasks.length} tasks)
+                      </h4>
+                      <div class="text-[10px] text-slate-500 font-mono">Sequential & Parallel Stage Scheduling</div>
+                    </div>
+
+                    ${missionTasks.length === 0 ? `
+                      <div class="p-4 rounded-lg bg-slate-800/40 border border-slate-700/50 text-center text-xs text-slate-400">
+                        Task DAG not yet generated. Click "Decompose & Plan" to run the technical repository profiler and build execution DAG.
+                      </div>
+                    ` : `
+                      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        ${missionTasks.map((t, idx) => `
+                          <div class="p-4 rounded-lg bg-slate-800/60 border border-slate-700/60 hover:border-brand-500/40 transition space-y-2.5">
+                            <div class="flex items-start justify-between gap-2">
+                              <div>
+                                <span class="text-[10px] font-mono text-slate-400">#${idx + 1} &bull; ${t.requiredRole}</span>
+                                <div class="font-medium text-xs text-white leading-snug mt-0.5">${t.title}</div>
+                              </div>
+                              <span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium ${getStatusBadge(t.status)}">${t.status}</span>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                              <span class="px-1.5 py-0.5 rounded bg-slate-700 text-slate-300">${t.requiredSpecialization}</span>
+                              <span class="px-1.5 py-0.5 rounded ${t.riskLevel === 'CRITICAL' ? 'bg-rose-500/20 text-rose-400' : t.riskLevel === 'HIGH' ? 'bg-orange-500/20 text-orange-400' : t.riskLevel === 'MEDIUM' ? 'bg-amber-500/20 text-amber-400' : 'bg-emerald-500/20 text-emerald-400'}">Risk: ${t.riskLevel}</span>
+                              ${t.assignedAgentId ? `<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300">Agent: ${t.assignedAgentId}</span>` : '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-500">Unassigned</span>'}
+                            </div>
+
+                            ${t.dependencies && t.dependencies.length > 0 ? `
+                              <div class="text-[10px] font-mono text-slate-400">
+                                <span class="text-slate-500">Depends on:</span> ${t.dependencies.join(', ')}
+                              </div>
+                            ` : ''}
+
+                            ${t.filesAllowed && t.filesAllowed.length > 0 ? `
+                              <div class="text-[10px] font-mono text-slate-400 truncate">
+                                <span class="text-slate-500">Allowed Scope:</span> ${t.filesAllowed.join(', ')}
+                              </div>
+                            ` : ''}
+
+                            <div class="pt-2 border-t border-slate-700/50 flex items-center justify-between text-[11px]">
+                              <button onclick="showTaskDetailModal('${t.id}')" class="text-brand-400 hover:underline">View Spec</button>
+                              ${(t.status === 'VERIFYING' || t.status === 'REVIEW' || t.status === 'IN_PROGRESS') ? `
+                                <button onclick="triggerReviewEvaluate('${t.id}')" class="px-2 py-1 rounded bg-purple-600 hover:bg-purple-500 text-[10px] text-white flex items-center gap-1">
+                                  <i class="fa-solid fa-magnifying-glass-check"></i> Evaluate Review
+                                </button>
+                              ` : ''}
+                            </div>
+                          </div>
+                        `).join('')}
+                      </div>
+                    `}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
       `;
     }
 
@@ -1248,6 +1405,160 @@
       document.getElementById('modal-container').classList.add('hidden');
     }
 
+    function openCreateMissionModal() {
+      const container = document.getElementById('modal-content');
+      document.getElementById('modal-container').classList.remove('hidden');
+
+      container.innerHTML = `
+        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+          <h3 class="font-bold text-sm text-white flex items-center gap-2">
+            <i class="fa-solid fa-flag-checkered text-amber-400"></i> Launch Engineering Mission
+          </h3>
+          <button onclick="closeModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="space-y-4 text-xs">
+          <div>
+            <label class="block text-slate-400 mb-1">Target Project</label>
+            <select id="modal-mission-project" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white">
+              ${state.projects.map(p => `<option value="${p.id}">${p.name} (${p.repoPath})</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Mission Title</label>
+            <input id="modal-mission-title" type="text" placeholder="e.g. Implement Authentication and Security Hardening" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white" />
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Mission Objectives / Scope</label>
+            <textarea id="modal-mission-desc" rows="3" placeholder="Describe the technical requirements, files to be affected, and success criteria..." class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white"></textarea>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Target Git Branch</label>
+            <input id="modal-mission-branch" type="text" value="main" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white font-mono" />
+          </div>
+          <div class="flex items-center gap-2 pt-1">
+            <input type="checkbox" id="modal-mission-autoplan" checked class="rounded bg-slate-800 border-slate-700 text-brand-600 focus:ring-brand-500" />
+            <label for="modal-mission-autoplan" class="text-slate-300">Automatically analyze repo and generate Task DAG immediately</label>
+          </div>
+        </div>
+        <div class="flex justify-end gap-3 pt-4 border-t border-slate-800">
+          <button onclick="closeModal()" class="px-3 py-1.5 rounded text-xs text-slate-400 hover:text-white">Cancel</button>
+          <button onclick="submitCreateMission()" class="px-4 py-1.5 rounded bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium">Create Mission</button>
+        </div>
+      `;
+    }
+
+    async function submitCreateMission() {
+      const projectId = document.getElementById('modal-mission-project').value;
+      const title = document.getElementById('modal-mission-title').value.trim();
+      const description = document.getElementById('modal-mission-desc').value.trim();
+      const targetBranch = document.getElementById('modal-mission-branch').value.trim() || 'main';
+      const autoPlan = document.getElementById('modal-mission-autoplan').checked;
+
+      if (!title) return alert('Mission title is required');
+
+      try {
+        const created = await api('/api/missions', {
+          method: 'POST',
+          body: JSON.stringify({
+            projectId,
+            title,
+            description,
+            targetBranch
+          })
+        });
+
+        if (autoPlan && created && created.id) {
+          await api(`/api/missions/${created.id}/plan`, { method: 'POST' });
+        }
+
+        closeModal();
+        await refreshData();
+        navigate('missions');
+      } catch (err) {
+        alert('Failed to create mission: ' + err.message);
+      }
+    }
+
+    async function triggerPlanMission(missionId) {
+      try {
+        const res = await api(`/api/missions/${missionId}/plan`, { method: 'POST' });
+        alert(`Mission technical planning complete! Decomposed ${res.tasks ? res.tasks.length : 0} tasks into execution DAG.`);
+        await refreshData();
+      } catch (err) {
+        alert('Planning failed: ' + err.message);
+      }
+    }
+
+    async function triggerSyncMission(missionId) {
+      try {
+        const res = await api(`/api/missions/${missionId}/sync`, { method: 'POST' });
+        alert(`Mission DAG sync complete. Mission Status: ${res.mission.status}`);
+        await refreshData();
+      } catch (err) {
+        alert('Sync failed: ' + err.message);
+      }
+    }
+
+    async function triggerDeliverMission(missionId) {
+      if (!confirm('Deliver mission changes to target branch and generate pull request?')) return;
+      try {
+        const res = await api(`/api/missions/${missionId}/deliver`, { method: 'POST' });
+        alert(`Mission delivered successfully!\nCommit: ${res.commitHash || 'N/A'}\nPR: ${res.pullRequest ? res.pullRequest.url : 'Direct / Local merge'}`);
+        await refreshData();
+      } catch (err) {
+        alert('Delivery failed: ' + err.message);
+      }
+    }
+
+    async function triggerReviewEvaluate(taskId) {
+      try {
+        const evalRes = await api('/api/review/evaluate', {
+          method: 'POST',
+          body: JSON.stringify({ taskId })
+        });
+        const container = document.getElementById('modal-content');
+        document.getElementById('modal-container').classList.remove('hidden');
+
+        container.innerHTML = `
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+            <h3 class="font-bold text-sm text-white flex items-center gap-2">
+              <i class="fa-solid fa-magnifying-glass-check text-purple-400"></i> Review Evaluation Result
+            </h3>
+            <button onclick="closeModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          <div class="space-y-3 text-xs font-mono">
+            <div class="p-3 rounded-lg bg-slate-800 border ${evalRes.decision === 'APPROVED' ? 'border-emerald-500/40' : evalRes.decision === 'HUMAN_APPROVAL_REQUIRED' ? 'border-amber-500/40' : 'border-rose-500/40'}">
+              <div class="flex items-center justify-between text-sm font-bold">
+                <span class="text-white">Verdict:</span>
+                <span class="${evalRes.decision === 'APPROVED' ? 'text-emerald-400' : evalRes.decision === 'HUMAN_APPROVAL_REQUIRED' ? 'text-amber-400' : 'text-rose-400'}">${evalRes.decision}</span>
+              </div>
+              <div class="mt-2 text-slate-300">Effective Risk: <span class="font-bold text-white">${evalRes.effectiveRisk}</span> (Base: ${evalRes.baseRisk})</div>
+              ${evalRes.requiresHumanSignoff ? '<div class="mt-1 text-amber-300 font-semibold"><i class="fa-solid fa-triangle-exclamation"></i> Human Approval Required</div>' : ''}
+            </div>
+
+            <div class="space-y-1">
+              <div class="font-bold text-slate-300">Reasoning / Findings:</div>
+              <ul class="list-disc list-inside text-slate-400 space-y-0.5">
+                ${evalRes.reasons.map(r => `<li>${r}</li>`).join('')}
+              </ul>
+            </div>
+
+            ${evalRes.scopeViolations && evalRes.scopeViolations.length > 0 ? `
+              <div class="p-2.5 rounded bg-rose-500/10 border border-rose-500/20 text-rose-400">
+                <span class="font-bold">Scope Violations:</span> ${evalRes.scopeViolations.join(', ')}
+              </div>
+            ` : ''}
+          </div>
+          <div class="flex justify-end gap-3 pt-4 border-t border-slate-800">
+            <button onclick="closeModal()" class="px-4 py-1.5 rounded bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium">Done</button>
+          </div>
+        `;
+        await refreshData();
+      } catch (err) {
+        alert('Review evaluation failed: ' + err.message);
+      }
+    }
+
     async function triggerPullTask() {
       if (state.agents.length === 0) return alert('No agents registered.');
       const agent = state.agents[0];
@@ -1304,17 +1615,26 @@
 
     function getStatusBadge(status) {
       switch (status) {
+        case 'DELIVERED':
         case 'DONE':
+        case 'APPROVED':
         case 'VERIFIED':
           return 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20';
+        case 'VERIFYING':
+        case 'REVIEW':
+          return 'bg-purple-500/10 text-purple-400 border border-purple-500/20';
         case 'IN_PROGRESS':
         case 'ASSIGNED':
           return 'bg-brand-500/10 text-brand-400 border border-brand-500/20';
-        case 'REVIEW':
-          return 'bg-purple-500/10 text-purple-400 border border-purple-500/20';
+        case 'PLANNED':
+        case 'READY':
+          return 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20';
         case 'BLOCKED':
         case 'FAILED':
+        case 'TIMED_OUT':
+        case 'REJECTED':
           return 'bg-rose-500/10 text-rose-400 border border-rose-500/20';
+        case 'DRAFT':
         default:
           return 'bg-slate-800 text-slate-300 border border-slate-700';
       }

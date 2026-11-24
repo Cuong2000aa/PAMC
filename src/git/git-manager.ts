@@ -170,12 +170,36 @@ export class GitManager {
   }
 
   /**
+   * Stage specific task files and commit, preventing contamination of unrelated user modifications (Section 11)
+   */
+  async createScopedCommit(params: {
+    repoPath: string;
+    filesToStage?: string[];
+    message: string;
+    author?: string;
+  }): Promise<string> {
+    const author = params.author || 'PAMC Bot <bot@pamc.local>';
+    const files = params.filesToStage && params.filesToStage.length > 0 ? params.filesToStage : [];
+
+    if (files.length > 0) {
+      for (const f of files) {
+        if (fs.existsSync(path.join(params.repoPath, f))) {
+          await this.runGit(params.repoPath, ['add', f]);
+        }
+      }
+    } else {
+      await this.runGit(params.repoPath, ['add', '-A']);
+    }
+
+    await this.runGit(params.repoPath, ['commit', '-m', params.message, `--author=${author}`]);
+    return this.runGit(params.repoPath, ['rev-parse', 'HEAD']);
+  }
+
+  /**
    * Stage files and commit
    */
   async createCommit(repoPath: string, message: string, author: string = 'PAMC Bot <bot@pamc.local>'): Promise<string> {
-    await this.runGit(repoPath, ['add', '-A']);
-    await this.runGit(repoPath, ['commit', '-m', message, `--author=${author}`]);
-    return this.runGit(repoPath, ['rev-parse', 'HEAD']);
+    return this.createScopedCommit({ repoPath, message, author });
   }
 
   /**

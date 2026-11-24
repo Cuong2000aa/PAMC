@@ -104,6 +104,44 @@ export class WorkspaceManager {
   }
 
   /**
+   * Validates that modified files comply with the task's assigned file scope (Section 8)
+   */
+  validateFileScope(params: {
+    filesAffected: string[];
+    scopePolicy?: 'STRICT_ALLOWLIST' | 'OPEN_WORKSPACE';
+    modifiedFiles: string[];
+  }): { valid: boolean; outOfScopeFiles: string[] } {
+    const { filesAffected, scopePolicy, modifiedFiles } = params;
+
+    if (scopePolicy === 'OPEN_WORKSPACE' || !filesAffected || filesAffected.length === 0) {
+      return { valid: true, outOfScopeFiles: [] };
+    }
+
+    const normalizedAllowed = filesAffected.map((f) => path.normalize(f));
+    const outOfScopeFiles: string[] = [];
+
+    for (const mod of modifiedFiles) {
+      const normMod = path.normalize(mod);
+      const isAllowed = normalizedAllowed.some((allowed) => {
+        if (normMod === allowed) return true;
+        if (allowed.endsWith('/') || allowed.endsWith(path.sep)) {
+          return normMod.startsWith(allowed);
+        }
+        return normMod.startsWith(allowed + path.sep);
+      });
+
+      if (!isAllowed) {
+        outOfScopeFiles.push(mod);
+      }
+    }
+
+    return {
+      valid: outOfScopeFiles.length === 0,
+      outOfScopeFiles
+    };
+  }
+
+  /**
    * Optional Git Worktree provisioning for isolated experimental tasks (Decision Q8)
    */
   async provisionWorktree(repoPath: string, branchName: string, targetPath: string): Promise<string> {

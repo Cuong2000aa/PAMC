@@ -1,6 +1,7 @@
-# PAMC — System Configuration Reference
+# PAMC — System Configuration Reference (V2)
 
-**Version**: 1.0.0-verified  
+**Version**: 1.0.0-prod  
+**Architecture**: Autonomous AI Software Engineering Mission Control Plane  
 
 ---
 
@@ -38,13 +39,49 @@ Each managed project in PAMC defines a JSON quality policy stored in SQLite:
 - `requireLintPass`: When enabled, runs project lint command (e.g. `npm run lint`). Non-zero exit code aborts verification.
 - `requireUnitTestPass`: When enabled, runs unit tests (e.g. `npm test`). Failures reject task completion.
 - `requireSecretScanPass`: Mandatory scan of staged and unstaged diffs for OpenAI keys, GitHub PATs, private keys.
-- `requireHumanSignoffOnHighRisk`: When enabled, tasks marked `HIGH` risk automatically divert to `WAITING_FOR_HUMAN` upon reaching `VERIFIED`.
+- `requireHumanSignoffOnHighRisk`: When enabled, tasks marked `HIGH` or `CRITICAL` risk automatically divert to `WAITING_FOR_HUMAN` upon reaching `VERIFIED`.
 
 ---
 
-## 3. Database Engine & WAL Configuration
+## 3. Scope Policy Configuration (Section 8)
 
-PAMC utilizes Node.js 22 native SQLite engine with optimal concurrency settings configured at database open:
+Tasks in PAMC specify a `scopePolicy` governing which files the agent may modify:
+
+| Policy | Behavior |
+|---|---|
+| `STRICT_ALLOWLIST` (Default) | The agent may only modify files or subdirectories explicitly matching `filesAffected`. Any out-of-scope modification fails quality review with `REJECTED`. |
+| `OPEN_WORKSPACE` | Allows exploratory changes across the repository; diff size and sensitive path escalation still apply. |
+
+---
+
+## 4. Sensitive Path Escalation Patterns (Section 12)
+
+The `ReviewEngine` monitors code modifications and automatically escalates task risk when any changed file matches sensitive infrastructure:
+
+```typescript
+const SENSITIVE_PATTERNS = [
+  /security\//i,
+  /auth\./i,
+  /auth\//i,
+  /db\/schema/i,
+  /database\./i,
+  /credentials/i,
+  /secret/i,
+  /password/i,
+  /token/i
+];
+```
+
+### Escalation Hierarchy:
+- `LOW` ➔ `MEDIUM` (Triggers diff inspection and review gate)
+- `MEDIUM` ➔ `HIGH` (Triggers human signoff checkpoint)
+- `HIGH` ➔ `CRITICAL` (Requires Lead Architect explicit approval)
+
+---
+
+## 5. Database Engine & Concurrency Settings
+
+PAMC utilizes Node.js 22 native SQLite engine with optimal WAL concurrency settings:
 
 ```sql
 PRAGMA journal_mode = WAL;
@@ -55,7 +92,7 @@ PRAGMA busy_timeout = 5000;
 
 ---
 
-## 4. Git Pre-Push Safety Check Rules (Decision Q9)
+## 6. Git Pre-Push Safety Check Rules (Decision Q9)
 
 The Git safety policy strictly enforces 3 rules before pushing changes to any remote repository:
 

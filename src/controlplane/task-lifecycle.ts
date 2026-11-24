@@ -22,16 +22,34 @@ export class QualityGateViolationError extends Error {
 }
 
 const VALID_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
-  BACKLOG: ['READY', 'CANCELLED'],
-  READY: ['ASSIGNED', 'BLOCKED', 'CANCELLED'],
-  ASSIGNED: ['IN_PROGRESS', 'READY', 'BLOCKED', 'CANCELLED'],
-  IN_PROGRESS: ['REVIEW', 'BLOCKED', 'FAILED', 'WAITING_FOR_HUMAN', 'CANCELLED'],
-  REVIEW: ['VERIFIED', 'IN_PROGRESS', 'FAILED', 'WAITING_FOR_HUMAN', 'CANCELLED'],
-  VERIFIED: ['DONE', 'WAITING_FOR_HUMAN', 'CANCELLED'],
-  WAITING_FOR_HUMAN: ['IN_PROGRESS', 'REVIEW', 'VERIFIED', 'DONE', 'CANCELLED', 'FAILED'],
-  BLOCKED: ['READY', 'IN_PROGRESS', 'CANCELLED'],
-  FAILED: ['READY', 'CANCELLED'],
-  CANCELLED: [],
+  // Master 14-state progression (Section 6.2)
+  DRAFT: ['PLANNED', 'READY', 'CANCELLED'],
+  PLANNED: ['READY', 'QUEUED', 'ASSIGNED', 'CANCELLED'],
+  READY: ['QUEUED', 'ASSIGNED', 'DISPATCHING', 'RUNNING', 'BLOCKED', 'CANCELLED'],
+  QUEUED: ['ASSIGNED', 'DISPATCHING', 'RUNNING', 'READY', 'BLOCKED', 'CANCELLED'],
+  ASSIGNED: ['DISPATCHING', 'RUNNING', 'IN_PROGRESS', 'READY', 'BLOCKED', 'TIMED_OUT', 'CANCELLED'],
+  DISPATCHING: ['RUNNING', 'IN_PROGRESS', 'FAILED', 'TIMED_OUT', 'READY', 'CANCELLED'],
+  RUNNING: ['VERIFYING', 'REVIEWING', 'REVIEW', 'BLOCKED', 'FAILED', 'TIMED_OUT', 'WAITING_FOR_HUMAN', 'CANCELLED'],
+  VERIFYING: ['REVIEWING', 'REVIEW', 'APPROVED', 'VERIFIED', 'FAILED', 'WAITING_FOR_HUMAN', 'CANCELLED'],
+  REVIEWING: ['WAITING_FOR_HUMAN', 'APPROVED', 'VERIFIED', 'REJECTED', 'RUNNING', 'IN_PROGRESS', 'FAILED', 'CANCELLED'],
+  WAITING_FOR_HUMAN: ['APPROVED', 'VERIFIED', 'DONE', 'DELIVERED', 'REJECTED', 'FAILED', 'RUNNING', 'IN_PROGRESS', 'CANCELLED'],
+  APPROVED: ['COMMITTING', 'PUSHING', 'DELIVERED', 'DONE', 'WAITING_FOR_HUMAN', 'CANCELLED'],
+  COMMITTING: ['PUSHING', 'DELIVERED', 'DONE', 'FAILED', 'CANCELLED'],
+  PUSHING: ['DELIVERED', 'DONE', 'FAILED', 'CANCELLED'],
+  DELIVERED: [],
+
+  // Failure & Exception states
+  FAILED: ['READY', 'PLANNED', 'DRAFT', 'CANCELLED'],
+  BLOCKED: ['READY', 'RUNNING', 'IN_PROGRESS', 'CANCELLED'],
+  CANCELLED: ['DRAFT', 'READY'],
+  TIMED_OUT: ['READY', 'QUEUED', 'CANCELLED'],
+  REJECTED: ['PLANNED', 'READY', 'CANCELLED'],
+
+  // Backwards-compatible legacy aliases
+  BACKLOG: ['READY', 'PLANNED', 'ASSIGNED', 'CANCELLED'],
+  IN_PROGRESS: ['REVIEW', 'VERIFYING', 'REVIEWING', 'BLOCKED', 'FAILED', 'WAITING_FOR_HUMAN', 'CANCELLED'],
+  REVIEW: ['VERIFIED', 'APPROVED', 'IN_PROGRESS', 'RUNNING', 'FAILED', 'WAITING_FOR_HUMAN', 'CANCELLED'],
+  VERIFIED: ['DONE', 'DELIVERED', 'COMMITTING', 'WAITING_FOR_HUMAN', 'CANCELLED'],
   DONE: []
 };
 
@@ -70,16 +88,17 @@ export class TaskLifecycleManager {
       );
     }
 
-    // 2. Strict Enforcement: Transition to VERIFIED or DONE requires quality evidence (Q3, Q10)
-    if (targetStatus === 'VERIFIED' || targetStatus === 'DONE') {
+    // 2. Strict Enforcement: Transition to completion states requires quality evidence (Q3, Q10)
+    const completionStates: TaskStatus[] = ['VERIFIED', 'APPROVED', 'COMMITTING', 'PUSHING', 'DELIVERED', 'DONE'];
+    if (completionStates.includes(targetStatus)) {
       this.verifyQualityRequirements(task, project, options?.humanApproved);
     }
 
     // 3. High-risk task human approval requirement (Decision Q11)
     if (
-      (task.riskLevel === 'HIGH' || task.riskLevel === 'EXTREME') &&
+      (task.riskLevel === 'HIGH' || task.riskLevel === 'CRITICAL' || task.riskLevel === 'EXTREME') &&
       project.qualityPolicy.requireHumanSignoffOnHighRisk &&
-      (targetStatus === 'VERIFIED' || targetStatus === 'DONE') &&
+      completionStates.includes(targetStatus) &&
       !options?.humanApproved
     ) {
       // Must divert to WAITING_FOR_HUMAN

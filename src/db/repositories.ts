@@ -7,6 +7,8 @@ import { randomUUID } from 'node:crypto';
 import type { IDatabase } from './database.js';
 import type {
   Project,
+  Mission,
+  MissionStatus,
   Task,
   Agent,
   QualityCheckResult,
@@ -89,6 +91,8 @@ export class TaskRepository {
     const fullTask: Task = {
       ...task,
       id,
+      missionId: task.missionId || null,
+      scopePolicy: task.scopePolicy || 'STRICT_ALLOWLIST',
       executionLogs: [],
       createdAt: now,
       updatedAt: now
@@ -96,14 +100,15 @@ export class TaskRepository {
 
     this.db.prepare(`
       INSERT INTO tasks (
-        id, project_id, title, description, status, priority, risk_level,
+        id, project_id, mission_id, title, description, status, priority, risk_level,
         required_role, required_specialization, assigned_agent_id, lease_token,
-        lease_expires_at, dependencies, acceptance_criteria, files_affected,
+        lease_expires_at, dependencies, acceptance_criteria, files_affected, scope_policy,
         git_branch, workspace_path, execution_logs, resolution_summary, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
     `).run(
       fullTask.id,
       fullTask.projectId,
+      fullTask.missionId || null,
       fullTask.title,
       fullTask.description,
       fullTask.status,
@@ -117,6 +122,7 @@ export class TaskRepository {
       JSON.stringify(fullTask.dependencies),
       JSON.stringify(fullTask.acceptanceCriteria),
       JSON.stringify(fullTask.filesAffected),
+      fullTask.scopePolicy || 'STRICT_ALLOWLIST',
       fullTask.gitBranch || null,
       fullTask.workspacePath || null,
       JSON.stringify(fullTask.executionLogs),
@@ -236,6 +242,25 @@ export class TaskRepository {
     return result.changes > 0;
   }
 
+  update(taskId: string, updates: Partial<Task>): boolean {
+    const task = this.findById(taskId);
+    if (!task) return false;
+    const now = Date.now();
+    let sql = 'UPDATE tasks SET updated_at = ?';
+    const params: unknown[] = [now];
+    if (updates.title !== undefined) { sql += ', title = ?'; params.push(updates.title); }
+    if (updates.description !== undefined) { sql += ', description = ?'; params.push(updates.description); }
+    if (updates.status !== undefined) { sql += ', status = ?'; params.push(updates.status); }
+    if (updates.priority !== undefined) { sql += ', priority = ?'; params.push(updates.priority); }
+    if (updates.riskLevel !== undefined) { sql += ', risk_level = ?'; params.push(updates.riskLevel); }
+    if (updates.filesAffected !== undefined) { sql += ', files_affected = ?'; params.push(JSON.stringify(updates.filesAffected)); }
+    if (updates.scopePolicy !== undefined) { sql += ', scope_policy = ?'; params.push(updates.scopePolicy); }
+    sql += ' WHERE id = ?;';
+    params.push(taskId);
+    const result = this.db.prepare(sql).run(...params);
+    return result.changes > 0;
+  }
+
   appendLog(taskId: string, entry: TaskLogEntry): void {
     const task = this.findById(taskId);
     if (!task) return;
@@ -267,10 +292,17 @@ export class TaskRepository {
     return Number(result.changes);
   }
 
+  listByMission(missionId: string): Task[] {
+    const rows = this.db.prepare('SELECT * FROM tasks WHERE mission_id = ? ORDER BY created_at ASC;').all(missionId);
+    return rows.map((r) => this.mapRowToTask(r));
+  }
+
   private mapRowToTask(row: Record<string, unknown>): Task {
     return {
       id: String(row.id),
       projectId: String(row.project_id),
+      missionId: row.mission_id ? String(row.mission_id) : null,
+      scopePolicy: (row.scope_policy ? String(row.scope_policy) : 'STRICT_ALLOWLIST') as any,
       title: String(row.title),
       description: String(row.description || ''),
       status: String(row.status) as TaskStatus,
@@ -665,5 +697,141 @@ export class WorkflowRepository {
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at)
     }));
+  }
+}
+
+export class MissionRepository {
+  constructor(private db: IDatabase) {}
+
+  create(mission: Omit<Mission, 'id' | 'createdAt' | 'updatedAt'>): Mission {
+    const id = randomUUID();
+    const now = Date.now();
+    const fullMission: Mission = {
+      ...mission,
+      id,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    this.db.prepare(`
+      INSERT INTO missions (
+        id, project_id, title, description, status, priority, risk_level,
+        acceptance_criteria, planned_task_ids, git_branch, delivery_url,
+        pr_number, context, created_at, updated_at, completed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    `).run(
+      fullMission.id,
+      fullMission.projectId,
+      fullMission.title,
+      fullMission.description,
+      fullMission.status,
+      fullMission.priority,
+      fullMission.riskLevel,
+      JSON.stringify(fullMission.acceptanceCriteria),
+      JSON.stringify(fullMission.plannedTaskIds),
+      fullMission.gitBranch || null,
+      fullMission.deliveryUrl || null,
+      fullMission.prNumber || null,
+      JSON.stringify(fullMission.context || {}),
+      fullMission.createdAt,
+      fullMission.updatedAt,
+      fullMission.completedAt || null
+    );
+
+    return fullMission;
+  }
+
+  findById(id: string): Mission | undefined {
+    const row = this.db.prepare('SELECT * FROM missions WHERE id = ?;').get(id);
+    return row ? this.mapRowToMission(row) : undefined;
+  }
+
+  list(filters?: { projectId?: string; status?: MissionStatus }): Mission[] {
+    let sql = 'SELECT * FROM missions WHERE 1=1';
+    const params: unknown[] = [];
+    if (filters?.projectId) {
+      sql += ' AND project_id = ?';
+      params.push(filters.projectId);
+    }
+    if (filters?.status) {
+      sql += ' AND status = ?';
+      params.push(filters.status);
+    }
+    sql += ' ORDER BY created_at DESC;';
+    const rows = this.db.prepare(sql).all(...params);
+    return rows.map((r) => this.mapRowToMission(r));
+  }
+
+  update(mission: Mission): boolean {
+    const now = Date.now();
+    const result = this.db.prepare(`
+      UPDATE missions
+      SET title = ?, description = ?, status = ?, priority = ?, risk_level = ?,
+          acceptance_criteria = ?, planned_task_ids = ?, git_branch = ?,
+          delivery_url = ?, pr_number = ?, context = ?, updated_at = ?, completed_at = ?
+      WHERE id = ?;
+    `).run(
+      mission.title,
+      mission.description,
+      mission.status,
+      mission.priority,
+      mission.riskLevel,
+      JSON.stringify(mission.acceptanceCriteria),
+      JSON.stringify(mission.plannedTaskIds),
+      mission.gitBranch || null,
+      mission.deliveryUrl || null,
+      mission.prNumber || null,
+      JSON.stringify(mission.context || {}),
+      now,
+      mission.completedAt || null,
+      mission.id
+    );
+    return result.changes > 0;
+  }
+
+  updateStatus(id: string, status: MissionStatus, metadata?: { deliveryUrl?: string; prNumber?: number }): boolean {
+    const now = Date.now();
+    let sql = 'UPDATE missions SET status = ?, updated_at = ?';
+    const params: unknown[] = [status, now];
+
+    if (metadata?.deliveryUrl !== undefined) {
+      sql += ', delivery_url = ?';
+      params.push(metadata.deliveryUrl);
+    }
+    if (metadata?.prNumber !== undefined) {
+      sql += ', pr_number = ?';
+      params.push(metadata.prNumber);
+    }
+    if (status === 'COMPLETED') {
+      sql += ', completed_at = ?';
+      params.push(now);
+    }
+
+    sql += ' WHERE id = ?;';
+    params.push(id);
+
+    const result = this.db.prepare(sql).run(...params);
+    return result.changes > 0;
+  }
+
+  private mapRowToMission(row: Record<string, unknown>): Mission {
+    return {
+      id: String(row.id),
+      projectId: String(row.project_id),
+      title: String(row.title),
+      description: String(row.description || ''),
+      status: String(row.status) as MissionStatus,
+      priority: String(row.priority) as any,
+      riskLevel: String(row.risk_level) as any,
+      acceptanceCriteria: JSON.parse(String(row.acceptance_criteria || '[]')),
+      plannedTaskIds: JSON.parse(String(row.planned_task_ids || '[]')),
+      gitBranch: row.git_branch ? String(row.git_branch) : null,
+      deliveryUrl: row.delivery_url ? String(row.delivery_url) : null,
+      prNumber: row.pr_number ? Number(row.pr_number) : null,
+      context: JSON.parse(String(row.context || '{}')),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+      completedAt: row.completed_at ? Number(row.completed_at) : null
+    };
   }
 }

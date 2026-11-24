@@ -230,10 +230,23 @@ export class AntigravityAdapter implements IIDEAdapter {
           content: `Created Antigravity conversation: ${convId || 'active'}`
         });
 
+        // Independently inspect actual workspace changes (Section 7.3)
+        let actualChanged: string[] = [];
+        try {
+          const { stdout: statusOut } = await execFileAsync('git', ['status', '--porcelain'], { cwd: task.workspacePath });
+          const onDisk = statusOut
+            .split('\n')
+            .filter(Boolean)
+            .map((line) => line.substring(3).trim());
+          actualChanged = task.filesAllowed && task.filesAllowed.length > 0
+            ? onDisk.filter((f) => task.filesAllowed!.some((allowed) => f === allowed || f.startsWith(allowed)))
+            : onDisk;
+        } catch {}
+
         this.executionResults.set(executionId, {
           success: true,
           output: `Dispatched to Antigravity conversation [${convId}]`,
-          filesChanged: task.filesAllowed
+          filesChanged: actualChanged
         });
 
         return {
@@ -255,10 +268,23 @@ export class AntigravityAdapter implements IIDEAdapter {
         workspacePath: task.workspacePath
       });
 
+      // Independently inspect actual workspace changes (Section 7.3)
+      let actualChanged: string[] = [];
+      try {
+        const { stdout: statusOut } = await execFileAsync('git', ['status', '--porcelain'], { cwd: task.workspacePath });
+        const onDisk = statusOut
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => line.substring(3).trim());
+        actualChanged = task.filesAllowed && task.filesAllowed.length > 0
+          ? onDisk.filter((f) => task.filesAllowed!.some((allowed) => f === allowed || f.startsWith(allowed)))
+          : onDisk;
+      } catch {}
+
       this.executionResults.set(executionId, {
         success: true,
         output: `Task ${task.taskId} completed via ACP`,
-        filesChanged: task.filesAllowed
+        filesChanged: actualChanged
       });
     } catch (err: any) {
       session.status = 'FAILED';

@@ -4,21 +4,66 @@
  */
 
 export type TaskStatus =
-  | 'BACKLOG'
+  // Lifecycle progression (Section 6.2)
+  | 'DRAFT'
+  | 'PLANNED'
   | 'READY'
+  | 'QUEUED'
   | 'ASSIGNED'
+  | 'DISPATCHING'
+  | 'RUNNING'
+  | 'VERIFYING'
+  | 'REVIEWING'
+  | 'WAITING_FOR_HUMAN'
+  | 'APPROVED'
+  | 'COMMITTING'
+  | 'PUSHING'
+  | 'DELIVERED'
+  // Terminal failure/exception states
+  | 'FAILED'
+  | 'BLOCKED'
+  | 'CANCELLED'
+  | 'TIMED_OUT'
+  | 'REJECTED'
+  // Backwards-compatible legacy aliases
+  | 'BACKLOG'
   | 'IN_PROGRESS'
   | 'REVIEW'
   | 'VERIFIED'
-  | 'DONE'
-  | 'BLOCKED'
-  | 'FAILED'
-  | 'CANCELLED'
-  | 'WAITING_FOR_HUMAN';
+  | 'DONE';
 
 export type TaskPriority = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 
-export type TaskRiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'EXTREME';
+export type TaskRiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' | 'EXTREME';
+
+export type MissionStatus =
+  | 'DRAFT'
+  | 'PLANNED'
+  | 'RUNNING'
+  | 'VERIFYING'
+  | 'WAITING_APPROVAL'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED';
+
+export interface Mission {
+  id: string;
+  projectId: string;
+  title: string;
+  description: string;
+  status: MissionStatus;
+  priority: TaskPriority;
+  riskLevel: TaskRiskLevel;
+  acceptanceCriteria: string[];
+  plannedTaskIds: string[];
+  gitBranch?: string | null;
+  deliveryUrl?: string | null;
+  prNumber?: number | null;
+  context?: Record<string, unknown>;
+  createdAt: number;
+  updatedAt: number;
+  completedAt?: number | null;
+}
 
 export type FunctionalRole =
   | 'PRODUCT_ANALYST'
@@ -79,6 +124,7 @@ export interface Agent {
 export interface Task {
   id: string;
   projectId: string;
+  missionId?: string | null;
   title: string;
   description: string;
   status: TaskStatus;
@@ -92,6 +138,7 @@ export interface Task {
   dependencies: string[]; // task IDs
   acceptanceCriteria: string[];
   filesAffected: string[];
+  scopePolicy?: 'STRICT_ALLOWLIST' | 'OPEN_WORKSPACE';
   gitBranch?: string | null;
   workspacePath?: string | null;
   executionLogs: TaskLogEntry[];

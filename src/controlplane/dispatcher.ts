@@ -16,10 +16,15 @@ export interface DispatchResult {
 }
 
 export class TaskDispatcher {
+  private maxConcurrentTasksPerAgent: number;
+
   constructor(
     private taskRepo: TaskRepository,
-    private agentRepo: AgentRepository
-  ) {}
+    private agentRepo: AgentRepository,
+    options?: { maxConcurrentTasksPerAgent?: number }
+  ) {
+    this.maxConcurrentTasksPerAgent = options?.maxConcurrentTasksPerAgent || 1;
+  }
 
   /**
    * PUSH DISPATCH: Control plane designates an agent to execute a task
@@ -37,6 +42,14 @@ export class TaskDispatcher {
 
     if (agent.status === 'OFFLINE' || agent.status === 'ERROR') {
       return { success: false, error: `Agent ${agentId} is not available (status: ${agent.status})` };
+    }
+
+    // Backpressure: Prevent overloading an agent beyond concurrency limits
+    if (this.maxConcurrentTasksPerAgent === 1 && agent.status === 'BUSY' && agent.currentTaskId) {
+      return {
+        success: false,
+        error: `Agent ${agent.name} is currently busy with task ${agent.currentTaskId}. Backpressure active.`
+      };
     }
 
     // Verify role & specialization match
@@ -84,6 +97,10 @@ export class TaskDispatcher {
 
     if (agent.status === 'OFFLINE' || agent.status === 'ERROR') {
       return { success: false, error: `Agent is not active` };
+    }
+
+    if (this.maxConcurrentTasksPerAgent === 1 && agent.status === 'BUSY' && agent.currentTaskId) {
+      return { success: false, error: `Agent is already executing task ${agent.currentTaskId}` };
     }
 
     // Find all READY tasks
@@ -159,5 +176,23 @@ export class TaskDispatcher {
       });
     }
     return reclaimedCount;
+  }
+
+  /**
+   * Cancel task execution, release active agent lease, and halt turn
+   */
+  cancelTask(taskId: string, reason: string): boolean {
+    const task = this.taskRepo.findById(taskId);
+    if (!task) return false;
+
+    if (task.assignedAgentId) {
+      this.agentRepo.updateStatus(task.assignedAgentId, 'IDLE', null);
+    }
+
+    const updated = this.taskRepo.updateStatus(taskId, 'CANCELLED', reason);
+    if (updated) {
+      eventBus.publish('task.cancelled' as any, { taskId, reason });
+    }
+    return updated;
   }
 }

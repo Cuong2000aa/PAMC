@@ -128,5 +128,46 @@ export class SQLiteDatabase implements IDatabase {
           .run(1, '001_initial_schema', Date.now());
       });
     }
+
+    // 3. Check migration v2 (Missions & Task scopes)
+    const v2Row = this.prepare('SELECT version FROM schema_migrations WHERE version = 2;').get();
+    if (!v2Row) {
+      this.transaction(() => {
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS missions (
+              id TEXT PRIMARY KEY,
+              project_id TEXT NOT NULL,
+              title TEXT NOT NULL,
+              description TEXT,
+              status TEXT NOT NULL DEFAULT 'DRAFT',
+              priority TEXT NOT NULL DEFAULT 'MEDIUM',
+              risk_level TEXT NOT NULL DEFAULT 'MEDIUM',
+              acceptance_criteria TEXT NOT NULL DEFAULT '[]',
+              planned_task_ids TEXT NOT NULL DEFAULT '[]',
+              git_branch TEXT,
+              delivery_url TEXT,
+              pr_number INTEGER,
+              context TEXT NOT NULL DEFAULT '{}',
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL,
+              completed_at INTEGER,
+              FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+          );
+
+          CREATE INDEX IF NOT EXISTS idx_missions_status ON missions(status);
+          CREATE INDEX IF NOT EXISTS idx_missions_project ON missions(project_id);
+        `);
+
+        try {
+          this.db.exec('ALTER TABLE tasks ADD COLUMN mission_id TEXT REFERENCES missions(id) ON DELETE SET NULL;');
+        } catch {}
+        try {
+          this.db.exec("ALTER TABLE tasks ADD COLUMN scope_policy TEXT DEFAULT 'STRICT_ALLOWLIST';");
+        } catch {}
+
+        this.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);')
+          .run(2, '002_missions_and_task_scopes', Date.now());
+      });
+    }
   }
 }

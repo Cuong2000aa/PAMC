@@ -35,7 +35,7 @@ export class QualityVerificationEngine {
   private gitManager = new GitManager();
   private static allowedExecutables = new Set([
     'npm', 'npx', 'node', 'tsc', 'git', 'python3', 'python', 'pytest',
-    'cargo', 'go', 'dotnet', 'flutter', 'echo', 'sh'
+    'cargo', 'go', 'dotnet', 'flutter', 'echo'
   ]);
 
   constructor(

@@ -1,0 +1,265 @@
+/**
+ * PAMC Mission Orchestration Engine (Section 6.1)
+ * Coordinates high-level engineering missions, automated technical planning,
+ * DAG task dependency progression, and overall delivery tracking.
+ */
+
+import type {
+  MissionRepository,
+  TaskRepository,
+  ProjectRepository,
+  AuditRepository
+} from '../db/repositories.js';
+import type {
+  Mission,
+  Task,
+  TaskPriority,
+  TaskRiskLevel
+} from '../core/types.js';
+import { technicalPlanner } from '../planning/planner.js';
+import { eventBus } from '../core/event-bus.js';
+
+export class MissionEngine {
+  constructor(
+    private missionRepo: MissionRepository,
+    private taskRepo: TaskRepository,
+    private projectRepo: ProjectRepository,
+    private auditRepo: AuditRepository
+  ) {}
+
+  /**
+   * Create a new engineering mission
+   */
+  async createMission(params: {
+    projectId: string;
+    title: string;
+    description: string;
+    priority?: TaskPriority;
+    riskLevel?: TaskRiskLevel;
+    acceptanceCriteria?: string[];
+    gitBranch?: string;
+    autoPlan?: boolean;
+    context?: Record<string, unknown>;
+  }): Promise<{ mission: Mission; tasks: Task[] }> {
+    const project = this.projectRepo.findById(params.projectId);
+    if (!project) {
+      throw new Error(`Project ${params.projectId} not found`);
+    }
+
+    const mission = this.missionRepo.create({
+      projectId: params.projectId,
+      title: params.title,
+      description: params.description,
+      status: 'DRAFT',
+      priority: params.priority || 'HIGH',
+      riskLevel: params.riskLevel || 'MEDIUM',
+      acceptanceCriteria: params.acceptanceCriteria || [],
+      plannedTaskIds: [],
+      gitBranch: params.gitBranch || `mission/${params.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30)}`,
+      context: params.context || {}
+    });
+
+    this.auditRepo.log(
+      'system',
+      'SYSTEM',
+      'CREATE_MISSION',
+      'missions',
+      mission.id,
+      { title: mission.title, projectId: mission.projectId }
+    );
+
+    eventBus.publish('mission.created' as any, { mission });
+
+    if (params.autoPlan !== false) {
+      return this.planMission(mission.id);
+    }
+
+    return { mission, tasks: [] };
+  }
+
+  /**
+   * Analyze project workspace and decompose mission into an executable task DAG
+   */
+  async planMission(missionId: string): Promise<{ mission: Mission; tasks: Task[] }> {
+    const mission = this.missionRepo.findById(missionId);
+    if (!mission) {
+      throw new Error(`Mission ${missionId} not found`);
+    }
+
+    const project = this.projectRepo.findById(mission.projectId);
+    if (!project) {
+      throw new Error(`Project ${mission.projectId} not found`);
+    }
+
+    // 1. Analyze repository architecture
+    const repoProfile = await technicalPlanner.analyzeRepository(project.repoPath);
+
+    // 2. Generate planned task definitions
+    const plannedDefinitions = technicalPlanner.decomposeMission({
+      mission,
+      repoProfile
+    });
+
+    const createdTasks: Task[] = [];
+    const taskIndexMap = new Map<number, string>(); // index -> taskId
+
+    // 3. Persist tasks in dependency order
+    for (let i = 0; i < plannedDefinitions.length; i++) {
+      const def = plannedDefinitions[i];
+
+      // Resolve dependency IDs from previous tasks
+      const dependencyTaskIds = def.dependencyIndices
+        .map((idx) => taskIndexMap.get(idx))
+        .filter((id): id is string => Boolean(id));
+
+      const isFirstTask = dependencyTaskIds.length === 0;
+
+      const task = this.taskRepo.create({
+        projectId: mission.projectId,
+        missionId: mission.id,
+        title: def.title,
+        description: def.description,
+        status: isFirstTask ? 'READY' : 'PLANNED',
+        priority: def.priority,
+        riskLevel: def.riskLevel,
+        requiredRole: def.requiredRole,
+        requiredSpecialization: def.requiredSpecialization,
+        dependencies: dependencyTaskIds,
+        acceptanceCriteria: def.acceptanceCriteria,
+        filesAffected: def.filesAffected,
+        scopePolicy: def.scopePolicy,
+        gitBranch: mission.gitBranch
+      });
+
+      taskIndexMap.set(i, task.id);
+      createdTasks.push(task);
+    }
+
+    // 4. Update mission with planned task IDs and RUNNING status
+    mission.plannedTaskIds = createdTasks.map((t) => t.id);
+    mission.status = 'RUNNING';
+    this.missionRepo.update(mission);
+
+    this.auditRepo.log(
+      'system',
+      'SYSTEM',
+      'PLAN_MISSION',
+      'missions',
+      mission.id,
+      { plannedTaskCount: createdTasks.length, taskIds: mission.plannedTaskIds }
+    );
+
+    eventBus.publish('mission.planned' as any, {
+      missionId: mission.id,
+      taskCount: createdTasks.length
+    });
+
+    return { mission, tasks: createdTasks };
+  }
+
+  /**
+   * Synchronize mission status based on its underlying task DAG progression
+   * Automatically advances dependent tasks when prerequisites are completed
+   */
+  syncMissionStatus(missionId: string): Mission {
+    const mission = this.missionRepo.findById(missionId);
+    if (!mission) {
+      throw new Error(`Mission ${missionId} not found`);
+    }
+
+    const tasks = this.taskRepo.listByMission(missionId);
+    if (tasks.length === 0) {
+      return mission;
+    }
+
+    const completedTasks = new Set(
+      tasks
+        .filter((t) => t.status === 'DONE' || t.status === 'DELIVERED' || t.status === 'VERIFIED')
+        .map((t) => t.id)
+    );
+
+    // Advance dependent tasks whose prerequisites are now complete
+    for (const task of tasks) {
+      if (task.status === 'PLANNED' || task.status === 'DRAFT') {
+        const allDepsSatisfied = task.dependencies.every((depId) => completedTasks.has(depId));
+        if (allDepsSatisfied) {
+          this.taskRepo.updateStatus(task.id, 'READY');
+          eventBus.publish('task.ready' as any, { taskId: task.id, missionId });
+        }
+      }
+    }
+
+    // Re-evaluate aggregate mission status
+    const refreshedTasks = this.taskRepo.listByMission(missionId);
+    const hasFailure = refreshedTasks.some((t) => t.status === 'FAILED' || t.status === 'REJECTED');
+    const hasBlocked = refreshedTasks.some((t) => t.status === 'BLOCKED');
+    const hasWaitingApproval = refreshedTasks.some((t) => t.status === 'WAITING_FOR_HUMAN');
+    const allDone = refreshedTasks.every((t) => t.status === 'DONE' || t.status === 'DELIVERED');
+
+    let newStatus = mission.status;
+    if (allDone) {
+      newStatus = 'COMPLETED';
+    } else if (hasFailure) {
+      newStatus = 'FAILED';
+    } else if (hasBlocked) {
+      newStatus = 'FAILED'; // Stop and notify on block
+    } else if (hasWaitingApproval) {
+      newStatus = 'WAITING_APPROVAL';
+    } else {
+      newStatus = 'RUNNING';
+    }
+
+    if (newStatus !== mission.status) {
+      mission.status = newStatus;
+      if (newStatus === 'COMPLETED') {
+        mission.completedAt = Date.now();
+      }
+      this.missionRepo.update(mission);
+
+      eventBus.publish('mission.status_changed' as any, {
+        missionId: mission.id,
+        status: newStatus
+      });
+    }
+
+    return mission;
+  }
+
+  /**
+   * Finalize mission delivery with verified Git commit and Pull Request URL
+   */
+  deliverMission(params: {
+    missionId: string;
+    deliveryUrl: string;
+    prNumber?: number;
+  }): Mission {
+    const mission = this.missionRepo.findById(params.missionId);
+    if (!mission) {
+      throw new Error(`Mission ${params.missionId} not found`);
+    }
+
+    mission.status = 'COMPLETED';
+    mission.deliveryUrl = params.deliveryUrl;
+    mission.prNumber = params.prNumber || null;
+    mission.completedAt = Date.now();
+
+    this.missionRepo.update(mission);
+
+    this.auditRepo.log(
+      'system',
+      'SYSTEM',
+      'DELIVER_MISSION',
+      'missions',
+      mission.id,
+      { deliveryUrl: params.deliveryUrl, prNumber: params.prNumber }
+    );
+
+    eventBus.publish('mission.delivered' as any, {
+      missionId: mission.id,
+      deliveryUrl: params.deliveryUrl,
+      prNumber: params.prNumber
+    });
+
+    return mission;
+  }
+}

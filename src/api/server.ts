@@ -18,7 +18,8 @@ import {
   WorkspaceLockRepository,
   QualityRepository,
   WorkflowRepository,
-  AuditRepository
+  AuditRepository,
+  MissionRepository
 } from '../db/repositories.js';
 import { TaskDispatcher } from '../controlplane/dispatcher.js';
 import { TaskLifecycleManager } from '../controlplane/task-lifecycle.js';
@@ -26,6 +27,8 @@ import { WorkflowEngine } from '../workflow/engine.js';
 import { WorkspaceManager } from '../workspace/workspace-manager.js';
 import { GitManager } from '../git/git-manager.js';
 import { QualityVerificationEngine } from '../quality/verification-engine.js';
+import { MissionEngine } from '../missions/mission-engine.js';
+import { ReviewEngine } from '../review/review-engine.js';
 import { AdapterRegistry, createDefaultAdapterRegistry } from '../adapters/registry.js';
 import { RBACManager, sessionManager, type Role, type UserSession } from '../security/auth.js';
 import { SecretManager, secretManager } from '../security/secret-manager.js';
@@ -52,6 +55,7 @@ export class PamcServer {
   public qualityRepo: QualityRepository;
   public workflowRepo: WorkflowRepository;
   public auditRepo: AuditRepository;
+  public missionRepo: MissionRepository;
 
   // Services
   public dispatcher: TaskDispatcher;
@@ -62,6 +66,8 @@ export class PamcServer {
   public qualityEngine: QualityVerificationEngine;
   public adapterRegistry: AdapterRegistry;
   public policyGuard: DatabasePolicyGuard;
+  public missionEngine: MissionEngine;
+  public reviewEngine: ReviewEngine;
 
   constructor(private db: IDatabase, private config: ServerConfig = { port: 3000, host: '127.0.0.1' }) {
     // Initialize repositories
@@ -72,6 +78,7 @@ export class PamcServer {
     this.qualityRepo = new QualityRepository(db);
     this.workflowRepo = new WorkflowRepository(db);
     this.auditRepo = new AuditRepository(db);
+    this.missionRepo = new MissionRepository(db);
 
     // Initialize domain services
     this.dispatcher = new TaskDispatcher(this.taskRepo, this.agentRepo);
@@ -82,6 +89,13 @@ export class PamcServer {
     this.qualityEngine = new QualityVerificationEngine(this.qualityRepo, this.auditRepo);
     this.adapterRegistry = createDefaultAdapterRegistry();
     this.policyGuard = new DatabasePolicyGuard(this.auditRepo);
+    this.reviewEngine = new ReviewEngine(this.workspaceManager);
+    this.missionEngine = new MissionEngine(
+      this.missionRepo,
+      this.taskRepo,
+      this.projectRepo,
+      this.auditRepo
+    );
 
     // Create HTTP Server
     this.httpServer = http.createServer((req, res) => {
@@ -343,6 +357,77 @@ export class PamcServer {
         const p = this.projectRepo.findById(id);
         if (!p) return this.sendJson(req, res, 404, { error: 'Project not found' });
         return this.sendJson(req, res, 200, p);
+      }
+
+      // Missions (Section 6.1)
+      if (pathname === '/api/missions' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'mission:read')) return;
+        const projectId = parsedUrl.query.projectId as string | undefined;
+        const status = parsedUrl.query.status as any;
+        return this.sendJson(req, res, 200, this.missionRepo.list({ projectId, status }));
+      }
+      if (pathname === '/api/missions' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:create')) return;
+        const body = await this.parseJsonBody(req);
+        const result = await this.missionEngine.createMission(body);
+        return this.sendJson(req, res, 201, result);
+      }
+      if (pathname.startsWith('/api/missions/') && pathname.endsWith('/plan') && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:plan')) return;
+        const missionId = pathname.replace('/api/missions/', '').replace('/plan', '');
+        const result = await this.missionEngine.planMission(missionId);
+        return this.sendJson(req, res, 200, result);
+      }
+      if (pathname.startsWith('/api/missions/') && pathname.endsWith('/sync') && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:read')) return;
+        const missionId = pathname.replace('/api/missions/', '').replace('/sync', '');
+        const updated = this.missionEngine.syncMissionStatus(missionId);
+        return this.sendJson(req, res, 200, updated);
+      }
+      if (pathname.startsWith('/api/missions/') && pathname.endsWith('/deliver') && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:deliver')) return;
+        const missionId = pathname.replace('/api/missions/', '').replace('/deliver', '');
+        const body = await this.parseJsonBody(req);
+        const updated = this.missionEngine.deliverMission({
+          missionId,
+          deliveryUrl: body.deliveryUrl,
+          prNumber: body.prNumber
+        });
+        return this.sendJson(req, res, 200, updated);
+      }
+      if (pathname.startsWith('/api/missions/') && method === 'GET') {
+        if (!this.checkPermission(req, res, 'mission:read')) return;
+        const missionId = pathname.replace('/api/missions/', '');
+        const m = this.missionRepo.findById(missionId);
+        if (!m) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const tasks = this.taskRepo.listByMission(missionId);
+        return this.sendJson(req, res, 200, { mission: m, tasks });
+      }
+
+      // Independent Review (Section 10.3, 10.4)
+      if (pathname === '/api/review/evaluate' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'quality:read')) return;
+        const body = await this.parseJsonBody(req);
+        const task = this.taskRepo.findById(body.taskId);
+        if (!task) return this.sendJson(req, res, 404, { error: 'Task not found' });
+        const project = this.projectRepo.findById(task.projectId);
+        if (!project) return this.sendJson(req, res, 404, { error: 'Project not found' });
+
+        const report = await this.qualityEngine.verifyTask({
+          task,
+          project,
+          commitSha: body.commitSha || 'HEAD'
+        });
+        const diff = await this.gitManager.getDiff(project.repoPath);
+        const status = await this.gitManager.getStatus(project.repoPath);
+        const assessment = await this.reviewEngine.evaluateTaskReview({
+          task,
+          project,
+          verificationReport: report,
+          modifiedFiles: status.modifiedFiles,
+          diffContent: diff
+        });
+        return this.sendJson(req, res, 200, { assessment, verificationReport: report });
       }
 
       // Tasks

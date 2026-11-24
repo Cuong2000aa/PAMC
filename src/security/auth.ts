@@ -60,6 +60,10 @@ export class RBACManager {
   private static rolePermissions: Record<Role, string[]> = {
     admin: ['*'],
     operator: [
+      'mission:read',
+      'mission:create',
+      'mission:plan',
+      'mission:deliver',
       'project:read',
       'task:read',
       'task:create',
@@ -83,6 +87,7 @@ export class RBACManager {
       'audit:read'
     ],
     viewer: [
+      'mission:read',
       'project:read',
       'task:read',
       'agent:read',
@@ -115,6 +120,7 @@ export class RBACManager {
 export class SessionManager {
   private sessions = new Map<string, UserSession>();
   private users = new Map<string, User>();
+  private failedAttempts = new Map<string, { count: number; lockedUntil: number }>();
 
   constructor() {
     this.seedDefaultUsers();
@@ -155,12 +161,24 @@ export class SessionManager {
    * Authenticate user credentials and create an active session
    */
   authenticate(username: string, password: string, durationMs: number = 24 * 60 * 60 * 1000): UserSession | null {
+    // Check brute-force lockout
+    const attempt = this.failedAttempts.get(username);
+    if (attempt && attempt.lockedUntil > Date.now()) {
+      throw new Error(`Account temporarily locked due to repeated failed logins. Please retry in ${Math.ceil((attempt.lockedUntil - Date.now()) / 1000)}s.`);
+    }
+
     const user = this.users.get(username);
     if (!user) return null;
 
     if (!verifyPassword(password, user.passwordHash)) {
+      const count = (attempt?.count || 0) + 1;
+      const lockedUntil = count >= 5 ? Date.now() + 15 * 60 * 1000 : 0;
+      this.failedAttempts.set(username, { count, lockedUntil });
       return null;
     }
+
+    // Success -> reset failed attempts
+    this.failedAttempts.delete(username);
 
     const token = `pamc_sec_${randomUUID().replace(/-/g, '')}_${randomBytes(16).toString('hex')}`;
     const now = Date.now();
