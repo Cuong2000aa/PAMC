@@ -82,6 +82,9 @@ export class RBACManager {
       'agent:heartbeat',
       'workspace:read',
       'workspace:lock',
+      'database:read',
+      'database:query',
+      'integration:manage',
       'git:read',
       'git:commit',
       'git:push',
@@ -96,6 +99,7 @@ export class RBACManager {
       'workflow:read',
       'quality:read',
       'workspace:read',
+      'database:read',
       'git:read',
       'audit:read'
     ]

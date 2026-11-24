@@ -1387,32 +1387,264 @@
         </div>
       `;
     }
-    function renderDbPolicies(c) {
+    async function renderDbPolicies(c) {
       c.innerHTML = `
-        <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
-          <h1 class="text-xl font-bold text-white">Database Policies (Decision Q14)</h1>
-          <p class="text-xs text-slate-400">PAMC strictly enforces policy-based permissions. Production write access is disabled by default.</p>
-          <div class="p-4 rounded-lg bg-slate-800 border border-slate-700 space-y-2 text-xs font-mono">
-            <div>Default Dialect: <span class="text-emerald-400">SQLite (WAL Mode)</span></div>
-            <div>PostgreSQL Expansion: <span class="text-brand-400">Configured via Dialect Abstraction</span></div>
-            <div>Production Writes: <span class="text-rose-400">RESTRICTED TO ADMIN ONLY</span></div>
-            <div>Viewer Permissions: <span class="text-cyan-400">READ-ONLY (SELECT only)</span></div>
+        <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-6">
+          <div class="flex items-center justify-between">
+            <div>
+              <h1 class="text-xl font-bold text-white flex items-center gap-2">
+                <i class="fa-solid fa-database text-brand-400"></i> Database & Policy Console (Decision Q14)
+              </h1>
+              <p class="text-xs text-slate-400">PAMC policy-guarded database engine with native Cursor IDE MCP bridge.</p>
+            </div>
+            <button onclick="renderDbPolicies(document.getElementById('screen-container'))" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-mono flex items-center gap-1.5 border border-slate-700">
+              <i class="fa-solid fa-arrows-rotate"></i> Refresh
+            </button>
+          </div>
+
+          <!-- Loading State -->
+          <div id="db-status-container" class="space-y-4">
+            <div class="text-xs font-mono text-slate-400 flex items-center gap-2">
+              <i class="fa-solid fa-spinner fa-spin"></i> Fetching database status and Cursor configuration...
+            </div>
+          </div>
+
+          <!-- SQL Console -->
+          <div class="p-4 rounded-xl bg-slate-800/80 border border-slate-700 space-y-4">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <i class="fa-solid fa-terminal text-cyan-400"></i>
+                <h2 class="text-sm font-bold text-white">Interactive SQL Query Console</h2>
+              </div>
+              <span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[10px] font-mono">
+                <i class="fa-solid fa-shield-halved"></i> DatabasePolicyGuard Active
+              </span>
+            </div>
+            <p class="text-xs text-slate-400">
+              Execute read/inspection queries against PAMC's SQLite database. Production writes and destructive DDL (<code class="text-rose-400">DROP</code>, <code class="text-rose-400">TRUNCATE</code>) are blocked. Sensitive tokens are automatically redacted.
+            </p>
+            <div class="space-y-2">
+              <textarea id="sql-query-input" rows="3" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 text-xs font-mono text-slate-200 focus:outline-none focus:border-brand-500" placeholder="SELECT id, name, slug, created_at FROM projects ORDER BY created_at DESC LIMIT 5;">SELECT id, name, slug, created_at FROM projects ORDER BY created_at DESC LIMIT 5;</textarea>
+              <div class="flex items-center gap-2">
+                <button onclick="executeSqlQuery()" class="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold flex items-center gap-1.5 transition">
+                  <i class="fa-solid fa-play"></i> Run Query
+                </button>
+                <button onclick="document.getElementById('sql-query-input').value = ''; document.getElementById('sql-query-result').innerHTML = '';" class="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-300 text-xs font-mono">
+                  Clear
+                </button>
+                <span class="text-[11px] text-slate-500 font-mono ml-auto">Role: Operator | Secret Redaction: Enabled</span>
+              </div>
+            </div>
+            <div id="sql-query-result" class="mt-3"></div>
+          </div>
+
+          <!-- Tables & Schema Viewer -->
+          <div class="p-4 rounded-xl bg-slate-800/80 border border-slate-700 space-y-3">
+            <h2 class="text-sm font-bold text-white flex items-center gap-2">
+              <i class="fa-solid fa-table text-amber-400"></i> Database Schema Explorer
+            </h2>
+            <div id="db-schema-container" class="text-xs font-mono text-slate-400">
+              Loading schema definitions...
+            </div>
           </div>
         </div>
       `;
+
+      // Fetch status asynchronously
+      try {
+        const dbStatus = await api('/api/database/status');
+        const statusEl = document.getElementById('db-status-container');
+        if (statusEl) {
+          const fileSizeKb = (dbStatus.fileSizeBytes / 1024).toFixed(1);
+          const cursorConnected = dbStatus.cursorMcpConnected;
+
+          statusEl.innerHTML = `
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <!-- Engine Metrics -->
+              <div class="p-4 rounded-lg bg-slate-800 border border-slate-700 space-y-2">
+                <div class="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center justify-between">
+                  <span>Engine & Storage</span>
+                  <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[10px] font-mono">ONLINE</span>
+                </div>
+                <div class="text-xs font-mono space-y-1 text-slate-300">
+                  <div><span class="text-slate-500">Dialect:</span> <span class="text-emerald-400 font-bold">${dbStatus.dialect}</span></div>
+                  <div><span class="text-slate-500">DB Path:</span> <span class="text-slate-300 break-all">${dbStatus.dbPath}</span></div>
+                  <div><span class="text-slate-500">File Size:</span> <span class="text-slate-200">${fileSizeKb} KB</span></div>
+                  <div><span class="text-slate-500">Total Tables:</span> <span class="text-brand-400 font-bold">${dbStatus.tablesCount}</span></div>
+                </div>
+              </div>
+
+              <!-- Cursor MCP Integration -->
+              <div class="p-4 rounded-lg bg-slate-800 border border-slate-700 space-y-3">
+                <div class="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center justify-between">
+                  <span class="flex items-center gap-1.5"><i class="fa-solid fa-bolt text-amber-400"></i> Cursor MCP Bridge</span>
+                  ${cursorConnected
+                    ? '<span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[10px] font-mono">CONNECTED</span>'
+                    : '<span class="px-2 py-0.5 rounded bg-slate-500/20 text-slate-400 border border-slate-500/30 text-[10px] font-mono">STANDBY / NOT INJECTED</span>'
+                  }
+                </div>
+                <div class="text-xs font-mono space-y-1 text-slate-300">
+                  <div><span class="text-slate-500">Target Config:</span> <span class="text-slate-300 break-all">${dbStatus.cursorConfigPath}</span></div>
+                  <div><span class="text-slate-500">MCP Server:</span> <span class="text-amber-300 font-bold">pamc-database</span> (stdio JSON-RPC 2.0)</div>
+                  <div><span class="text-slate-500">Status:</span> ${cursorConnected ? '<span class="text-emerald-400">Cursor has direct database access</span>' : '<span class="text-amber-400">Click button below to connect</span>'}</div>
+                </div>
+                <div class="flex items-center gap-2 pt-1">
+                  ${cursorConnected ? `
+                    <button onclick="disconnectCursorDb()" class="px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-600 text-white text-xs font-medium flex items-center gap-1.5 transition">
+                      <i class="fa-solid fa-link-slash"></i> Disconnect Cursor
+                    </button>
+                    <button onclick="connectCursorDb()" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-medium flex items-center gap-1.5 transition">
+                      <i class="fa-solid fa-arrows-rotate"></i> Re-sync MCP Config
+                    </button>
+                  ` : `
+                    <button onclick="connectCursorDb()" class="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold flex items-center gap-1.5 transition shadow-lg shadow-brand-500/20">
+                      <i class="fa-solid fa-plug-circle-bolt"></i> Connect Cursor to Database
+                    </button>
+                  `}
+                </div>
+              </div>
+            </div>
+          `;
+        }
+
+        // Fetch schema
+        const schema = await api('/api/database/schema');
+        const schemaEl = document.getElementById('db-schema-container');
+        if (schemaEl && Array.isArray(schema)) {
+          schemaEl.innerHTML = `
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+              ${schema.map(s => `
+                <div class="p-2.5 rounded bg-slate-900 border border-slate-800 hover:border-slate-700 transition">
+                  <div class="font-bold text-white text-xs flex items-center gap-1">
+                    <i class="fa-solid fa-table-list text-slate-500"></i> ${s.name}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `;
+        }
+      } catch (err) {
+        const statusEl = document.getElementById('db-status-container');
+        if (statusEl) {
+          statusEl.innerHTML = `<div class="p-3 bg-rose-950/40 border border-rose-800 text-rose-300 text-xs font-mono">Failed to load database status: ${err.message}</div>`;
+        }
+      }
     }
+
+    async function executeSqlQuery() {
+      const sqlEl = document.getElementById('sql-query-input');
+      const resultEl = document.getElementById('sql-query-result');
+      if (!sqlEl || !resultEl) return;
+      const sql = sqlEl.value.trim();
+      if (!sql) return;
+
+      resultEl.innerHTML = '<div class="text-slate-400 font-mono text-xs flex items-center gap-2"><i class="fa-solid fa-spinner fa-spin"></i> Executing query under DatabasePolicyGuard...</div>';
+
+      try {
+        const res = await api('/api/database/query', {
+          method: 'POST',
+          body: JSON.stringify({ sql })
+        });
+
+        if (res.rows && Array.isArray(res.rows)) {
+          if (res.rows.length === 0) {
+            resultEl.innerHTML = '<div class="text-xs text-amber-400 font-mono p-3 bg-slate-900 rounded border border-slate-800">Query executed successfully. 0 rows returned.</div>';
+            return;
+          }
+          const keys = Object.keys(res.rows[0]);
+          let html = `<div class="text-xs text-emerald-400 font-mono mb-2">✓ ${res.rowCount} rows returned (Secrets masked):</div>`;
+          html += '<div class="overflow-x-auto max-h-72"><table class="w-full text-xs font-mono border-collapse border border-slate-700 bg-slate-900/80 rounded">';
+          html += '<thead><tr class="bg-slate-800 text-slate-300 border-b border-slate-700 sticky top-0">';
+          for (const k of keys) {
+            html += `<th class="p-2 text-left border-r border-slate-700 whitespace-nowrap">${k}</th>`;
+          }
+          html += '</tr></thead><tbody>';
+          for (const row of res.rows) {
+            html += '<tr class="border-b border-slate-800 hover:bg-slate-800/50">';
+            for (const k of keys) {
+              const val = typeof row[k] === 'object' ? JSON.stringify(row[k]) : String(row[k] ?? '');
+              html += `<td class="p-2 border-r border-slate-800 text-slate-300 max-w-xs truncate" title="${val.replace(/"/g, '&quot;')}">${val}</td>`;
+            }
+            html += '</tr>';
+          }
+          html += '</tbody></table></div>';
+          resultEl.innerHTML = html;
+        } else {
+          resultEl.innerHTML = `<div class="text-xs text-emerald-400 font-mono p-3 bg-slate-900 rounded border border-slate-800">✓ Query executed successfully. Changes: ${res.changes || 0}, Last Insert RowID: ${res.lastInsertRowid || 0}</div>`;
+        }
+      } catch (err) {
+        resultEl.innerHTML = `<div class="text-xs text-rose-400 font-mono p-3 bg-rose-950/40 rounded border border-rose-800/60"><span class="font-bold">✗ Database Policy or Query Error:</span> ${err.message}</div>`;
+      }
+    }
+
+    async function connectCursorDb() {
+      try {
+        const res = await api('/api/integrations/cursor/connect-db', {
+          method: 'POST',
+          body: JSON.stringify({ role: 'operator' })
+        });
+        if (res.success) {
+          alert('✓ Cursor connected to PAMC Database successfully!\\nConfig: ' + res.configPath + '\\nServer: ' + res.mcpServerName);
+          renderDbPolicies(document.getElementById('screen-container'));
+        } else {
+          alert('✗ Connection failed: ' + (res.error || 'Unknown error'));
+        }
+      } catch (err) {
+        alert('Error connecting Cursor: ' + err.message);
+      }
+    }
+
+    async function disconnectCursorDb() {
+      if (!confirm('Are you sure you want to disconnect Cursor from PAMC database?')) return;
+      try {
+        const res = await api('/api/integrations/cursor/disconnect-db', { method: 'POST' });
+        if (res.success) {
+          alert('✓ Cursor disconnected from PAMC Database.');
+          renderDbPolicies(document.getElementById('screen-container'));
+        } else {
+          alert('✗ Disconnect failed.');
+        }
+      } catch (err) {
+        alert('Error disconnecting Cursor: ' + err.message);
+      }
+    }
+
     function renderIntegrations(c) {
       c.innerHTML = `
-        <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+        <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-6">
           <div class="flex items-center justify-between">
             <div>
               <h1 class="text-xl font-bold text-white">IDE & Tool Integrations (Decision Q4)</h1>
-              <p class="text-xs text-slate-400">Truthful integration plane: Native Cursor CLI, Antigravity ACP, and Claude Code (Mandate V3)</p>
+              <p class="text-xs text-slate-400">Truthful integration plane: Native Cursor CLI, Cursor MCP Database, Antigravity ACP, and Claude Code (Mandate V3)</p>
             </div>
             <button onclick="refreshData()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-mono flex items-center gap-1.5 border border-slate-700">
               <i class="fa-solid fa-arrows-rotate"></i> Re-check Status
             </button>
           </div>
+
+          <!-- Highlight: Cursor Database MCP Connection -->
+          <div class="p-4 rounded-xl bg-gradient-to-r from-brand-950/60 to-slate-900 border border-brand-500/30 space-y-3">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2.5">
+                <div class="w-8 h-8 rounded-lg bg-brand-500/20 border border-brand-500/40 flex items-center justify-center text-brand-400 font-bold">
+                  <i class="fa-solid fa-database"></i>
+                </div>
+                <div>
+                  <h2 class="text-sm font-bold text-white">Cursor Database Bridge (MCP)</h2>
+                  <p class="text-[11px] text-slate-400">Model Context Protocol JSON-RPC 2.0 stdio server for direct Cursor IDE database access</p>
+                </div>
+              </div>
+              <button onclick="connectCursorDb()" class="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-medium flex items-center gap-1.5 shadow transition">
+                <i class="fa-solid fa-plug-circle-bolt"></i> Auto-Configure Cursor MCP
+              </button>
+            </div>
+            <div class="text-xs font-mono text-slate-300 grid grid-cols-1 md:grid-cols-3 gap-2 pt-1">
+              <div class="p-2 rounded bg-slate-950/60 border border-slate-800"><span class="text-slate-500">Config:</span> ~/.cursor/mcp.json</div>
+              <div class="p-2 rounded bg-slate-950/60 border border-slate-800"><span class="text-slate-500">Server:</span> pamc-database</div>
+              <div class="p-2 rounded bg-slate-950/60 border border-slate-800"><span class="text-slate-500">Safety:</span> DatabasePolicyGuard (Q14)</div>
+            </div>
+          </div>
+
           <div class="space-y-3">
             ${state.integrations.map(i => {
               const isBlocked = i.details && (i.details.includes('BLOCKED') || i.details.includes('not authenticated') || i.details.includes('UNAUTHENTICATED'));

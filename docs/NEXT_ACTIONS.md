@@ -25,6 +25,14 @@ This document tracks immediate, prioritized engineering work items for PAMC.
   - Expanded `TaskRepository.update()` to support all task fields including leases and agent assignments.
   - Updated `reclaimExpiredLeases()` to cover `RUNNING` and `DISPATCHING` states.
 
+- [x] **Cursor Database MCP Bridge & Auto-Connector**:
+  - Implemented `CursorDbMcpServer` (`src/mcp/cursor-db-mcp.ts`) exposing 6 MCP tools to Cursor IDE via stdio JSON-RPC 2.0.
+  - Enforced `DatabasePolicyGuard` (Q14) and `SecretManager` redaction on all Cursor queries.
+  - Built `CursorConnector` (`src/mcp/cursor-connector.ts`) for safe discovery, backup, and injection into `~/.cursor/mcp.json`.
+  - Added REST APIs (`/api/database/*` and `/api/integrations/cursor/*`) and CLI script `npm run cursor:connect`.
+  - Enhanced Web Dashboard with Database & Policy Console and interactive SQL Console.
+  - 100% verified by `tests/integration/cursor-db-mcp.test.ts`.
+
 ---
 
 ## Sprint 2 Priorities (Upcoming)

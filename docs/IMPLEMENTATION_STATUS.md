@@ -29,6 +29,9 @@ This document provides a truthful, audited inventory of PAMC features and their 
 | Autonomous Mission DAG Runner | **VERIFIED** | `MissionRunner` executes multi-task DAGs autonomously, coordinates file locks, verifies quality gates, evaluates reviews, pauses on human signoff checkpoints, and delivers Git commits. Verified in `mission-runner.test.ts`. |
 | Real-Time Process Streaming | **VERIFIED** | `CursorAdapter` uses `spawn` with chunk-by-chunk streaming over WebSocket bus (`agent.stream_chunk`). Antigravity ACP streaming verified. |
 | Crash Recovery & In-Flight Rehydration | **VERIFIED** | Server rehydrates on boot, prunes expired leases across all running/dispatching tasks, clears stale file locks, and resumes active missions. Verified in `mission-runner.test.ts`. |
+| Cursor Database MCP Server (`pamc-database`) | **VERIFIED** | Model Context Protocol stdio JSON-RPC 2.0 server (`src/mcp/cursor-db-mcp.ts`). Exposes `pamc_db_query`, `pamc_db_tables`, `pamc_db_schema`, `pamc_task_get`, `pamc_task_report_progress`, `pamc_audit_log` directly to Cursor IDE. Enforces `DatabasePolicyGuard` (Q14) and `SecretManager` redaction. Verified in `cursor-db-mcp.test.ts` (9 tests passing). |
+| Cursor Auto-Connector & Config Injection | **VERIFIED** | `CursorConnector` (`src/mcp/cursor-connector.ts`) safely discovers, backs up, and updates `~/.cursor/mcp.json` or workspace config. Wired to `npm run cursor:connect` and REST endpoints. |
+| Database & Policy Console UI | **VERIFIED** | Interactive console in `src/web/index.html` with real-time SQLite metrics, one-click Cursor connection, interactive SQL Query Console, and schema explorer. |
 
 ---
 

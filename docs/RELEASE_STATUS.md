@@ -26,7 +26,8 @@ This classification indicates:
 | **Autonomous Mission DAG Runner** | Multi-task DAG execution, file leases, review approval | **SATISFIED** | Verified by `mission-runner.test.ts` (3 suites, 100% pass). |
 | **Real-Time Process Streaming** | Real-time chunk emission over WebSockets | **SATISFIED** | Verified by `cursor.adapter.ts` and `antigravity.adapter.ts`. |
 | **Crash Recovery & Rehydration** | Stale lease reclamation and in-flight resumption | **SATISFIED** | Verified by `mission-runner.test.ts`. |
-| **Automated Test Coverage** | 100% pass across all 4 tiers | **SATISFIED** | 62/62 tests passing across 14 suites in 2.69s. |
+| **Cursor Database MCP Bridge** | Direct SQLite connection via stdio JSON-RPC 2.0 | **SATISFIED** | Verified by `cursor-db-mcp.test.ts` (9 tests passing). |
+| **Automated Test Coverage** | 100% pass across all 4 tiers | **SATISFIED** | 71/71 tests passing across 16 suites. |
 | **Real Provider Live Execution** | Real task dispatched to logged-in host agent | **BLOCKED (Host)** | Cursor unauthenticated on host machine; Antigravity operational. |
 
 ---

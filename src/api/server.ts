@@ -35,6 +35,7 @@ import { AdapterRegistry, createDefaultAdapterRegistry } from '../adapters/regis
 import { RBACManager, sessionManager, type Role, type UserSession } from '../security/auth.js';
 import { SecretManager, secretManager } from '../security/secret-manager.js';
 import { DatabasePolicyGuard } from '../security/db-policy.js';
+import { CursorConnector } from '../mcp/cursor-connector.js';
 import { eventBus } from '../core/event-bus.js';
 
 export interface ServerConfig {
@@ -656,6 +657,98 @@ export class PamcServer {
         if (!this.checkPermission(req, res, 'agent:read')) return;
         const status = await this.adapterRegistry.discoverAll();
         return this.sendJson(req, res, 200, status);
+      }
+
+      // Database Management & Cursor Connection
+      if (pathname === '/api/database/status' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'database:read')) return;
+        const tables = (this.db as any).prepare(`
+          SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC;
+        `).all();
+        const cursorStatus = CursorConnector.getStatus();
+        const dbPath = process.env.PAMC_DB_PATH || path.resolve(process.cwd(), 'data', 'pamc.db');
+        let fileSizeBytes = 0;
+        try {
+          if (fs.existsSync(dbPath)) fileSizeBytes = fs.statSync(dbPath).size;
+        } catch {}
+        return this.sendJson(req, res, 200, {
+          dialect: 'SQLite (WAL Mode)',
+          dbPath,
+          fileSizeBytes,
+          tablesCount: tables.length,
+          tables: tables.map((t: any) => t.name),
+          cursorMcpConnected: cursorStatus.connected,
+          cursorConfigPath: cursorStatus.configPath
+        });
+      }
+
+      if (pathname === '/api/database/schema' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'database:read')) return;
+        const schemas = (this.db as any).prepare(`
+          SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC;
+        `).all();
+        return this.sendJson(req, res, 200, schemas);
+      }
+
+      if (pathname === '/api/database/query' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'database:query')) return;
+        const body = await this.parseJsonBody(req);
+        const sql = String(body.sql || '').trim();
+        const params = Array.isArray(body.params) ? body.params : [];
+        const session = (req as any).userSession as UserSession;
+        const role = session?.role || 'viewer';
+        const environment = process.env.NODE_ENV === 'production' ? 'production' : 'development';
+
+        this.policyGuard.assertQueryAllowed(sql, role, environment, session?.username || 'api-user');
+
+        const isSelect = sql.toUpperCase().startsWith('SELECT') || sql.toUpperCase().startsWith('PRAGMA');
+        if (isSelect) {
+          const rows = (this.db as any).prepare(sql).all(...params);
+          const maskedRows = rows.map((row: any) => {
+            const clean: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(row)) {
+              clean[k] = typeof v === 'string' ? secretManager.redact(v) : v;
+            }
+            return clean;
+          });
+          return this.sendJson(req, res, 200, { rowCount: maskedRows.length, rows: maskedRows });
+        } else {
+          const info = (this.db as any).prepare(sql).run(...params);
+          return this.sendJson(req, res, 200, {
+            success: true,
+            changes: Number(info.changes),
+            lastInsertRowid: Number(info.lastInsertRowid)
+          });
+        }
+      }
+
+      if (pathname === '/api/integrations/cursor/connect-db' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'integration:manage')) return;
+        const body = await this.parseJsonBody(req).catch(() => ({}));
+        const result = CursorConnector.connect(body);
+        eventBus.publish('cursor.connected' as any, { timestamp: Date.now(), result });
+        return this.sendJson(req, res, result.success ? 200 : 500, result);
+      }
+
+      if (pathname === '/api/integrations/cursor/disconnect-db' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'integration:manage')) return;
+        const body = await this.parseJsonBody(req).catch(() => ({}));
+        const result = CursorConnector.disconnect(body);
+        return this.sendJson(req, res, 200, result);
+      }
+
+      if (pathname === '/api/integrations/cursor/status' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'agent:read')) return;
+        const mcpStatus = CursorConnector.getStatus();
+        const cursorAdapter = this.adapterRegistry.getByProvider('cursor') as any;
+        const authStatus = cursorAdapter?.checkAuthStatus ? await cursorAdapter.checkAuthStatus() : { authenticated: false };
+        return this.sendJson(req, res, 200, {
+          mcp: mcpStatus,
+          cli: {
+            binary: cursorAdapter?.getBinaryPath?.() || null,
+            ...authStatus
+          }
+        });
       }
 
       // -------------------------------------------------------------
