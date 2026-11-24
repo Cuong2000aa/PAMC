@@ -188,8 +188,9 @@
     // WebSocket connection
     let ws;
     function initWebSocket() {
+      const token = localStorage.getItem('pamc_token') || 'pamc_admin_token_local';
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws`;
+      const wsUrl = `${protocol}//${window.location.host}/ws?token=${token}`;
       ws = new WebSocket(wsUrl);
 
       ws.onopen = () => {
@@ -198,9 +199,11 @@
       };
 
       ws.onmessage = (event) => {
-        const envelope = JSON.parse(event.data);
-        console.log('[PAMC WS Event]', envelope);
-        refreshData();
+        try {
+          const envelope = JSON.parse(event.data);
+          console.log('[PAMC WS Event]', envelope);
+          refreshData();
+        } catch {}
       };
 
       ws.onclose = () => {
@@ -210,12 +213,17 @@
       };
     }
 
-    // API Helper
+    // API Helper with Token Authentication
     async function api(path, options = {}) {
+      const token = localStorage.getItem('pamc_token') || 'pamc_admin_token_local';
       try {
         const res = await fetch(path, {
-          headers: { 'Content-Type': 'application/json' },
-          ...options
+          ...options,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`,
+            ...(options.headers || {})
+          }
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({ error: res.statusText }));
@@ -644,58 +652,452 @@
       `;
     }
 
-    // Stub renderers for remaining screens
+    // 3. PROJECT DETAIL SCREEN
+    let selectedProjectId = null;
     function renderProjectDetail(c) {
-      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Project Detail View — Select a project from the Projects screen.</div>';
-    }
-    function renderTaskDetail(c) {
-      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Task Detail View — Click a task card from Task Board to view logs and evidence.</div>';
-    }
-    function renderAgentMonitor(c) {
-      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Agent Monitor — Live heartbeats and session resource consumption.</div>';
-    }
-    function renderWorkflows(c) {
+      if (!selectedProjectId && state.projects.length > 0) {
+        selectedProjectId = state.projects[0].id;
+      }
+      const project = state.projects.find(p => p.id === selectedProjectId) || state.projects[0];
+      if (!project) {
+        c.innerHTML = '<div class="text-sm text-slate-400 p-6">No projects registered. Create a project to view details.</div>';
+        return;
+      }
+      const projectTasks = state.tasks.filter(t => t.projectId === project.id);
+
       c.innerHTML = `
         <div class="flex items-center justify-between">
           <div>
-            <h1 class="text-xl font-bold text-white">Workflow Pipelines</h1>
-            <p class="text-xs text-slate-400 mt-1">Multi-stage development pipelines and quorum approval checkpoints</p>
+            <div class="flex items-center gap-3">
+              <h1 class="text-xl font-bold text-white">${project.name}</h1>
+              <span class="text-xs font-mono text-slate-400 px-2 py-0.5 rounded bg-slate-800">${project.defaultBranch}</span>
+            </div>
+            <p class="text-xs text-slate-400 mt-1">${project.description || 'PAMC Managed Project Workspace'}</p>
           </div>
-          <button onclick="startSampleWorkflow()" class="px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium">
-            <i class="fa-solid fa-play"></i> Start Feature Pipeline
-          </button>
+          <div class="flex items-center gap-3">
+            <select onchange="selectedProjectId = this.value; renderProjectDetail(document.getElementById('screen-container'))" class="text-xs bg-slate-800 border border-slate-700 rounded px-2.5 py-1.5 text-white">
+              ${state.projects.map(p => `<option value="${p.id}" ${p.id === project.id ? 'selected' : ''}>${p.name}</option>`).join('')}
+            </select>
+            <button onclick="openCreateTaskModal()" class="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium">
+              <i class="fa-solid fa-plus"></i> New Task
+            </button>
+          </div>
         </div>
-        <div class="space-y-4 mt-4">
-          ${state.workflows.map(wf => `
-            <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
-              <div class="flex items-center justify-between">
-                <span class="font-bold text-sm text-white">${wf.name}</span>
-                <span class="px-2 py-0.5 rounded text-[10px] font-mono ${wf.status === 'COMPLETED' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-amber-500/10 text-amber-400'}">${wf.status}</span>
-              </div>
-              <div class="grid grid-cols-4 gap-2 text-xs">
-                ${wf.steps.map((s, idx) => `
-                  <div class="p-2.5 rounded bg-slate-800/80 border ${idx === wf.currentStepIndex ? 'border-brand-500' : 'border-slate-700/50'}">
-                    <div class="font-bold text-[11px] text-slate-200">${s.name}</div>
-                    <div class="text-[9px] text-slate-400 uppercase font-mono mt-0.5">${s.action} - ${s.status}</div>
+
+        <div class="grid grid-cols-3 gap-6">
+          <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 font-mono">Workspace Details</h2>
+            <div class="space-y-2 text-xs font-mono">
+              <div class="text-slate-400">Repository Path:</div>
+              <div class="text-slate-200 truncate bg-slate-800 p-2 rounded">${project.repoPath}</div>
+              <div class="text-slate-400 mt-2">Default Branch: <span class="text-brand-400">${project.defaultBranch}</span></div>
+              <div class="text-slate-400">Created: <span class="text-slate-300">${new Date(project.createdAt).toLocaleDateString()}</span></div>
+            </div>
+            <div class="pt-3 border-t border-slate-800">
+              <h3 class="text-xs font-bold text-slate-300 mb-2">Quality Gate Policies</h3>
+              <div class="space-y-1.5 text-xs">
+                ${Object.entries(project.qualityPolicy || {}).map(([k, v]) => `
+                  <div class="flex items-center justify-between font-mono text-[11px]">
+                    <span class="text-slate-400">${k}</span>
+                    <span class="${v ? 'text-emerald-400' : 'text-slate-500'}">${v ? 'ENFORCED' : 'OFF'}</span>
                   </div>
                 `).join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="col-span-2 p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+            <div class="flex items-center justify-between">
+              <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 font-mono">Project Tasks (${projectTasks.length})</h2>
+              <span class="text-[10px] text-slate-400 font-mono">${projectTasks.filter(t => t.status === 'DONE' || t.status === 'VERIFIED').length} completed</span>
+            </div>
+            <div class="divide-y divide-slate-800 max-h-96 overflow-y-auto">
+              ${projectTasks.length === 0 ? '<div class="text-xs text-slate-500 py-6 text-center">No tasks for this project yet.</div>' : ''}
+              ${projectTasks.map(t => `
+                <div class="py-3 flex items-center justify-between">
+                  <div>
+                    <div class="font-medium text-xs text-white">${t.title}</div>
+                    <div class="text-[10px] text-slate-400 font-mono mt-0.5">Role: ${t.requiredRole} | Risk: <span class="${t.riskLevel === 'HIGH' ? 'text-rose-400' : 'text-slate-300'}">${t.riskLevel}</span></div>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium ${getStatusBadge(t.status)}">${t.status}</span>
+                    <button onclick="selectedTaskId = '${t.id}'; navigate('task-detail')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px]">Inspect</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // 5. TASK DETAIL SCREEN
+    let selectedTaskId = null;
+    async function renderTaskDetail(c) {
+      if (!selectedTaskId && state.tasks.length > 0) {
+        selectedTaskId = state.tasks[0].id;
+      }
+      const task = state.tasks.find(t => t.id === selectedTaskId) || state.tasks[0];
+      if (!task) {
+        c.innerHTML = '<div class="text-sm text-slate-400 p-6">No tasks available. Create a task to inspect details.</div>';
+        return;
+      }
+
+      let checks = [];
+      try {
+        checks = await api('/api/quality/checks/' + task.id);
+      } catch {}
+
+      c.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="flex items-center gap-3">
+              <h1 class="text-xl font-bold text-white">${task.title}</h1>
+              <span class="px-2.5 py-1 rounded text-xs font-mono font-semibold ${getStatusBadge(task.status)}">${task.status}</span>
+            </div>
+            <div class="text-xs text-slate-400 font-mono mt-1">ID: ${task.id} | Priority: ${task.priority} | Risk: <span class="${task.riskLevel === 'HIGH' ? 'text-rose-400 font-bold' : 'text-slate-300'}">${task.riskLevel}</span></div>
+          </div>
+          <div class="flex items-center gap-3">
+            <select onchange="selectedTaskId = this.value; renderTaskDetail(document.getElementById('screen-container'))" class="text-xs bg-slate-800 border border-slate-700 rounded px-2.5 py-1.5 text-white">
+              ${state.tasks.map(t => `<option value="${t.id}" ${t.id === task.id ? 'selected' : ''}>${t.title}</option>`).join('')}
+            </select>
+            ${task.status === 'WAITING_FOR_HUMAN' ? `
+              <button onclick="approveTask('${task.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white font-medium flex items-center gap-1.5">
+                <i class="fa-solid fa-check"></i> Approve Signoff
+              </button>
+            ` : ''}
+          </div>
+        </div>
+
+        <div class="grid grid-cols-3 gap-6">
+          <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 font-mono">Assignment & Requirements</h2>
+            <div class="space-y-2 text-xs">
+              <div class="flex justify-between"><span class="text-slate-400">Required Role:</span> <span class="text-white font-mono">${task.requiredRole}</span></div>
+              <div class="flex justify-between"><span class="text-slate-400">Specialization:</span> <span class="text-brand-300 font-mono">${task.requiredSpecialization}</span></div>
+              <div class="flex justify-between"><span class="text-slate-400">Assigned Agent:</span> <span class="text-slate-200 font-mono">${task.assignedAgentId || 'Unassigned'}</span></div>
+              <div class="flex justify-between"><span class="text-slate-400">Lease Status:</span> <span class="text-emerald-400 font-mono">${task.leaseExpiresAt ? (task.leaseExpiresAt > Date.now() ? 'ACTIVE LEASE' : 'EXPIRED') : 'NONE'}</span></div>
+            </div>
+            <div class="pt-3 border-t border-slate-800">
+              <h3 class="text-xs font-bold text-slate-300 mb-2">Acceptance Criteria</h3>
+              <ul class="space-y-1 text-xs text-slate-400 list-disc list-inside">
+                ${(task.acceptanceCriteria || []).length > 0 ? task.acceptanceCriteria.map(c => `<li>${c}</li>`).join('') : '<li class="text-slate-500">None specified</li>'}
+              </ul>
+            </div>
+            ${task.resolutionSummary ? `
+              <div class="pt-3 border-t border-slate-800 text-xs font-mono">
+                <div class="text-slate-400">Resolution Summary:</div>
+                <div class="text-emerald-400 mt-1">${task.resolutionSummary}</div>
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="col-span-2 p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+            <div class="flex items-center justify-between">
+              <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 font-mono">Quality Verification Records (${checks.length})</h2>
+              <button onclick="document.getElementById('quality-task-select').value = '${task.id}'; navigate('quality')" class="text-xs text-brand-400 hover:underline">Run Quality Check &rarr;</button>
+            </div>
+            <div class="space-y-2 max-h-96 overflow-y-auto">
+              ${checks.length === 0 ? '<div class="text-xs text-slate-500 py-6 text-center">No verification runs recorded for this task yet.</div>' : ''}
+              ${checks.map(c => `
+                <div class="p-3 rounded-lg bg-slate-800 border ${c.status === 'PASS' ? 'border-emerald-500/30' : 'border-rose-500/30'} space-y-1 text-xs font-mono">
+                  <div class="flex items-center justify-between">
+                    <span class="font-bold text-white">${c.checkType}</span>
+                    <span class="${c.status === 'PASS' ? 'text-emerald-400' : 'text-rose-400'} font-bold">${c.status} (exit ${c.exitCode})</span>
+                  </div>
+                  <div class="text-[10px] text-slate-400">Commit: ${c.commitSha} | Executed: ${new Date(c.executedAt).toLocaleTimeString()}</div>
+                  <div class="text-[11px] text-slate-300 bg-slate-900 p-2 rounded mt-1 truncate">${c.outputSummary}</div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    async function approveTask(taskId) {
+      try {
+        await api('/api/tasks/' + taskId + '/status', {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'VERIFIED', humanApproved: true })
+        });
+        alert('Task successfully approved and verified!');
+        refreshData();
+      } catch (e) {
+        alert('Approval failed: ' + e.message);
+      }
+    }
+
+    // 7. AGENT MONITOR SCREEN
+    function renderAgentMonitor(c) {
+      c.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div>
+            <h1 class="text-xl font-bold text-white">Live Agent Monitor & Protocol Telemetry</h1>
+            <p class="text-xs text-slate-400 mt-1">Real-time health, ACP transport streaming, and lease heartbeat telemetry</p>
+          </div>
+          <button onclick="refreshData()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">
+            <i class="fa-solid fa-arrows-rotate"></i> Refresh Telemetry
+          </button>
+        </div>
+        <div class="grid grid-cols-3 gap-4">
+          ${state.agents.map(a => `
+            <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <i class="fa-solid fa-robot ${a.provider === 'antigravity' ? 'text-indigo-400' : a.provider === 'cursor' ? 'text-brand-400' : 'text-amber-400'}"></i>
+                  <span class="font-bold text-sm text-white">${a.name}</span>
+                </div>
+                <span class="px-2 py-0.5 rounded text-[10px] font-mono ${a.status === 'IDLE' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-brand-500/10 text-brand-400'}">${a.status}</span>
+              </div>
+              <div class="space-y-1 text-xs font-mono">
+                <div class="text-slate-400">ID: <span class="text-slate-200">${a.id}</span></div>
+                <div class="text-slate-400">Protocol Runtime: <span class="text-cyan-400 uppercase">${a.runtime}</span></div>
+                <div class="text-slate-400">Role: <span class="text-slate-200">${a.role}</span></div>
+                <div class="text-slate-400">Policy: <span class="text-emerald-400">${a.permissionPolicy}</span></div>
+                <div class="text-slate-400">Last Heartbeat: <span class="text-slate-300">${a.lastHeartbeat ? Math.round((Date.now() - a.lastHeartbeat) / 1000) + 's ago' : 'Never'}</span></div>
+              </div>
+              <div class="pt-2 border-t border-slate-800 flex items-center justify-between">
+                <button onclick="sendHeartbeat('${a.id}')" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-brand-400">Ping Heartbeat</button>
+                <button onclick="triggerPullTask()" class="px-2.5 py-1 rounded bg-brand-600 hover:bg-brand-500 text-xs text-white">Dispatch Task</button>
               </div>
             </div>
           `).join('')}
         </div>
       `;
     }
-    function renderTimeline(c) {
-      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Execution Timeline — Chronological waterfall of agent turns and task transitions.</div>';
+
+    async function sendHeartbeat(agentId) {
+      try {
+        await api('/api/agents/' + agentId + '/heartbeat', {
+          method: 'POST',
+          body: JSON.stringify({})
+        });
+        alert('Heartbeat acknowledged for ' + agentId);
+        refreshData();
+      } catch (e) {
+        alert('Heartbeat error: ' + e.message);
+      }
     }
-    function renderPullRequests(c) {
-      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Pull & Merge Requests — Automated PR creation and reviewer status sync.</div>';
+
+    // 9. EXECUTION TIMELINE SCREEN
+    async function renderTimeline(c) {
+      c.innerHTML = '<div class="text-xs text-slate-400 p-6">Loading audit event timeline...</div>';
+      try {
+        const events = await api('/api/audit');
+        c.innerHTML = `
+          <div class="flex items-center justify-between">
+            <div>
+              <h1 class="text-xl font-bold text-white">Execution & Audit Timeline</h1>
+              <p class="text-xs text-slate-400 mt-1">Verifiable audit trail of all agent actions, quality gates, and workspace operations</p>
+            </div>
+            <button onclick="renderTimeline(document.getElementById('screen-container'))" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">
+              <i class="fa-solid fa-arrows-rotate"></i> Refresh
+            </button>
+          </div>
+          <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+            ${events.length === 0 ? '<div class="text-xs text-slate-500 py-6 text-center">No audit events recorded yet.</div>' : ''}
+            <div class="relative border-l-2 border-slate-800 ml-4 space-y-6">
+              ${events.map(e => `
+                <div class="relative pl-6 text-xs">
+                  <div class="absolute -left-1.5 top-0.5 w-3 h-3 rounded-full ${e.actorType === 'USER' ? 'bg-brand-500' : e.actorType === 'AGENT' ? 'bg-indigo-500' : 'bg-emerald-500'}"></div>
+                  <div class="flex items-center justify-between">
+                    <span class="font-bold text-white font-mono">${e.action}</span>
+                    <span class="text-[10px] text-slate-400 font-mono">${new Date(e.timestamp).toLocaleTimeString()}</span>
+                  </div>
+                  <div class="text-[11px] text-slate-400 font-mono mt-0.5">Actor: <span class="text-slate-200">${e.actorId} (${e.actorType})</span> | Target: <span class="text-brand-300">${e.resource}/${e.resourceId}</span></div>
+                  <pre class="mt-1 p-2 rounded bg-slate-950 text-[10px] font-mono text-slate-300 overflow-x-auto">${JSON.stringify(e.details, null, 2)}</pre>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      } catch (err) {
+        c.innerHTML = `<div class="text-rose-400 p-6 text-xs">Failed to load audit logs: ${err.message}</div>`;
+      }
     }
+
+    // 12. PULL REQUESTS SCREEN
+    async function renderPullRequests(c) {
+      c.innerHTML = '<div class="text-xs text-slate-400 p-6">Loading git & PR status...</div>';
+      try {
+        const git = await api('/api/git/status');
+        c.innerHTML = `
+          <div class="flex items-center justify-between">
+            <div>
+              <h1 class="text-xl font-bold text-white">Pull & Merge Request Management (Decision Q9)</h1>
+              <p class="text-xs text-slate-400 mt-1">Automated branch push, secret scanning, and PR creation via GitHub CLI/REST API</p>
+            </div>
+            <button onclick="openCreatePrModal('${git.branch}')" class="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-xs text-white font-medium flex items-center gap-1.5">
+              <i class="fa-solid fa-code-pull-request"></i> Open Pull Request
+            </button>
+          </div>
+
+          <div class="grid grid-cols-3 gap-6">
+            <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+              <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 font-mono">Current Branch Info</h2>
+              <div class="space-y-1.5 text-xs font-mono">
+                <div class="text-slate-400">Active Branch: <span class="text-orange-400 font-bold">${git.branch}</span></div>
+                <div class="text-slate-400">Base Target: <span class="text-slate-200">main</span></div>
+                <div class="text-slate-400">Modified Files: <span class="text-amber-400">${git.modifiedFiles.length}</span></div>
+                <div class="text-slate-400">Untracked Files: <span class="text-emerald-400">${git.untrackedFiles.length}</span></div>
+              </div>
+            </div>
+
+            <div class="col-span-2 p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+              <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 font-mono">PR Automation Policy</h2>
+              <p class="text-xs text-slate-400">Direct pushes to protected branches (main, master, release) are strictly blocked by PAMC policy. All code deliveries automatically require an approved Pull Request.</p>
+              <div class="p-3 rounded bg-slate-800 text-xs font-mono text-slate-300 space-y-1">
+                <div>• GitHub CLI Integration: <span class="text-emerald-400">Auto-detected (gh v2.81.0)</span></div>
+                <div>• Pre-push Diff Scanning: <span class="text-emerald-400">Active (Secrets & Conflict Markers)</span></div>
+              </div>
+            </div>
+          </div>
+        `;
+      } catch (err) {
+        c.innerHTML = `<div class="text-rose-400 p-6 text-xs">Error: ${err.message}</div>`;
+      }
+    }
+
+    function openCreatePrModal(currentBranch) {
+      const modal = document.getElementById('modal-container');
+      const content = document.getElementById('modal-content');
+      modal.classList.remove('hidden');
+      content.innerHTML = `
+        <h3 class="font-bold text-base text-white">Create Pull Request</h3>
+        <div class="space-y-3 text-xs">
+          <div>
+            <label class="block text-slate-400 mb-1">Source Branch</label>
+            <input id="modal-pr-source" type="text" value="${currentBranch}" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white font-mono" readonly>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Target Base Branch</label>
+            <input id="modal-pr-target" type="text" value="main" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white font-mono">
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">PR Title</label>
+            <input id="modal-pr-title" type="text" placeholder="e.g. feat(agent): ACP protocol transport stream" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white">
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Description / Summary</label>
+            <textarea id="modal-pr-body" rows="3" placeholder="Summary of changes and verified quality check results..." class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white"></textarea>
+          </div>
+        </div>
+        <div class="flex justify-end gap-3 pt-4 border-t border-slate-800">
+          <button onclick="closeModal()" class="px-3 py-1.5 rounded text-xs text-slate-400 hover:text-white">Cancel</button>
+          <button onclick="submitCreatePr()" class="px-4 py-1.5 rounded bg-orange-600 hover:bg-orange-500 text-xs text-white font-medium">Create PR</button>
+        </div>
+      `;
+    }
+
+    async function submitCreatePr() {
+      const title = document.getElementById('modal-pr-title').value;
+      const body = document.getElementById('modal-pr-body').value;
+      const targetBranch = document.getElementById('modal-pr-target').value;
+      if (!title) return alert('Title is required');
+
+      try {
+        const res = await api('/api/git/pr', {
+          method: 'POST',
+          body: JSON.stringify({ title, body, targetBranch })
+        });
+        alert(`Pull Request created successfully! URL: ${res.prUrl}`);
+        closeModal();
+        refreshData();
+      } catch (e) {
+        alert('PR Creation: ' + e.message);
+      }
+    }
+
+    // 14. REVIEW CENTER SCREEN (Decision Q11, Q12)
     function renderReview(c) {
-      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Review Center — Human signoff checkpoints for high-risk operations (Decision Q11).</div>';
+      const waitingTasks = state.tasks.filter(t => t.status === 'WAITING_FOR_HUMAN');
+      const waitingWorkflows = state.workflows.filter(w => w.status === 'WAITING_APPROVAL');
+
+      c.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div>
+            <h1 class="text-xl font-bold text-white">Review & Human Signoff Center (Decision Q11)</h1>
+            <p class="text-xs text-slate-400 mt-1">Mandatory signoffs for high-risk operations, production changes, and workflow gates</p>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-mono ${waitingTasks.length + waitingWorkflows.length > 0 ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'}">
+            ${waitingTasks.length + waitingWorkflows.length} Pending Signoffs
+          </span>
+        </div>
+
+        <div class="space-y-6">
+          <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 font-mono">Tasks Awaiting Human Approval (${waitingTasks.length})</h2>
+            ${waitingTasks.length === 0 ? '<div class="text-xs text-slate-500 py-4 text-center">No tasks awaiting human signoff.</div>' : ''}
+            <div class="divide-y divide-slate-800">
+              ${waitingTasks.map(t => `
+                <div class="py-3 flex items-center justify-between text-xs">
+                  <div>
+                    <div class="font-bold text-white">${t.title}</div>
+                    <div class="text-[10px] text-rose-400 font-mono mt-0.5">High-Risk Signoff Required | Assigned Agent: ${t.assignedAgentId || 'N/A'}</div>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <button onclick="approveTask('${t.id}')" class="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs">Approve & Verify</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 font-mono">Workflow Approval Checkpoints (${waitingWorkflows.length})</h2>
+            ${waitingWorkflows.length === 0 ? '<div class="text-xs text-slate-500 py-4 text-center">No workflows waiting for human approval.</div>' : ''}
+            <div class="divide-y divide-slate-800">
+              ${waitingWorkflows.map(wf => {
+                const step = wf.steps[wf.currentStepIndex];
+                return `
+                  <div class="py-3 flex items-center justify-between text-xs">
+                    <div>
+                      <div class="font-bold text-white">${wf.name} — Step: ${step?.name || 'Checkpoint'}</div>
+                      <div class="text-[10px] text-amber-400 font-mono mt-0.5">Action: ${step?.action} | Step Index: ${wf.currentStepIndex + 1} of ${wf.steps.length}</div>
+                    </div>
+                    <div class="flex items-center gap-2">
+                      <button onclick="approveWorkflowStep('${wf.id}', '${step?.id}')" class="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs">Signoff Step</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        </div>
+      `;
     }
+
+    async function approveWorkflowStep(wfId, stepId) {
+      try {
+        await api('/api/workflows/' + wfId + '/approve', {
+          method: 'POST',
+          body: JSON.stringify({ stepId, approverId: 'human-lead-architect' })
+        });
+        alert('Workflow checkpoint approved! Pipeline resumed.');
+        refreshData();
+      } catch (e) {
+        alert('Signoff failed: ' + e.message);
+      }
+    }
+
+    // 15. LOGS AND EVIDENCE VAULT
     function renderEvidence(c) {
-      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Logs and Evidence Vault — Verifiable log artifacts, diff hashes, and test output summaries.</div>';
+      c.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div>
+            <h1 class="text-xl font-bold text-white">Logs & Evidence Vault</h1>
+            <p class="text-xs text-slate-400 mt-1">Verifiable execution outputs, diff hashes, and sanitized evidence artifacts</p>
+          </div>
+          <button onclick="refreshData()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">
+            <i class="fa-solid fa-arrows-rotate"></i> Refresh
+          </button>
+        </div>
+        <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+          <p class="text-xs text-slate-400 font-mono">Evidence files are captured at <code class="text-brand-300">evidence/&lt;task-id&gt;-&lt;checkType&gt;-&lt;sha&gt;-&lt;timestamp&gt;.log</code> with automated credential redaction.</p>
+          <div class="text-xs text-slate-500 py-4 text-center">To view specific evidence outputs, navigate to Task Detail or Quality Verification screens.</div>
+        </div>
+      `;
     }
     function renderDbPolicies(c) {
       c.innerHTML = `

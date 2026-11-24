@@ -294,3 +294,75 @@ test('WorkflowEngine executes sequential steps and respects human approval check
 
   db.close();
 });
+
+test('WorkflowEngine persistence and resumption after server restart (Q12, Q13)', () => {
+  const db = new SQLiteDatabase(':memory:');
+  db.runMigrations();
+
+  const projectRepo = new ProjectRepository(db);
+  const taskRepo = new TaskRepository(db);
+  const workflowRepo = new WorkflowRepository(db);
+  const engine1 = new WorkflowEngine(workflowRepo, taskRepo, projectRepo);
+
+  const project = projectRepo.create({
+    name: 'Persistent Pipeline Project',
+    slug: 'persist-pipe',
+    description: '',
+    repoPath: '/tmp/persist',
+    defaultBranch: 'main',
+    qualityPolicy: {
+      requireLintPass: false,
+      requireTypecheckPass: false,
+      requireUnitTestPass: false,
+      requireSecretScanPass: false,
+      requireDiffInspectionPass: false,
+      requireHumanSignoffOnHighRisk: false
+    }
+  });
+
+  const wf = engine1.startWorkflow({
+    projectId: project.id,
+    name: 'Restart Recovery Workflow',
+    steps: [
+      {
+        id: 'step-a',
+        name: 'Implement Module',
+        role: 'BACKEND_DEV',
+        specialization: 'NODEJS',
+        action: 'IMPLEMENT',
+        status: 'PENDING',
+        requiresHumanApproval: false
+      },
+      {
+        id: 'step-b',
+        name: 'Deploy',
+        role: 'DEVOPS_ENG',
+        specialization: 'SYSTEMS',
+        action: 'DELIVERY',
+        status: 'PENDING',
+        requiresHumanApproval: true
+      }
+    ]
+  });
+
+  assert.strictEqual(wf.status, 'RUNNING');
+  const taskId = wf.steps[0].taskId!;
+  assert.ok(taskId);
+
+  // Mark task as DONE while server was running
+  taskRepo.updateStatus(taskId, 'DONE');
+
+  // Simulate server restart: new WorkflowEngine initialized on same persistent DB
+  const engine2 = new WorkflowEngine(workflowRepo, taskRepo, projectRepo);
+  const resumeResult = engine2.resumeRunningWorkflows();
+
+  assert.strictEqual(resumeResult.completed, 1, 'Should complete step linked to completed task');
+
+  // Verify workflow state in DB was updated to WAITING_APPROVAL on step-b
+  const restoredWf = workflowRepo.findById(wf.id)!;
+  assert.strictEqual(restoredWf.currentStepIndex, 1);
+  assert.strictEqual(restoredWf.status, 'WAITING_APPROVAL');
+  assert.strictEqual(restoredWf.steps[0].status, 'COMPLETED');
+
+  db.close();
+});

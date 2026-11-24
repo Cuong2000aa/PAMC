@@ -222,4 +222,59 @@ export class WorkflowEngine {
 
     return instance;
   }
+
+  /**
+   * Resumes running and pending workflows after a server restart (Decision Q12, Q13)
+   * Restores state from persistent SQLite database and advances or alerts subscribers
+   */
+  resumeRunningWorkflows(): { resumed: number; completed: number; failed: number } {
+    const active = this.workflowRepo.list().filter(
+      (w) => w.status === 'RUNNING' || w.status === 'WAITING_APPROVAL'
+    );
+    let resumed = 0;
+    let completed = 0;
+    let failed = 0;
+
+    for (const wf of active) {
+      if (wf.status === 'WAITING_APPROVAL') {
+        eventBus.publish('human.approval_required', {
+          workflowId: wf.id,
+          stepId: wf.steps[wf.currentStepIndex]?.id,
+          stepName: wf.steps[wf.currentStepIndex]?.name,
+          resumed: true
+        });
+        resumed++;
+        continue;
+      }
+
+      const currentStep = wf.steps[wf.currentStepIndex];
+      if (!currentStep) {
+        wf.status = 'COMPLETED';
+        this.workflowRepo.update(wf);
+        completed++;
+        continue;
+      }
+
+      if (currentStep.taskId) {
+        const task = this.taskRepo.findById(currentStep.taskId);
+        if (!task) {
+          this.failWorkflow(wf.id, `Linked task ${currentStep.taskId} not found during resume`);
+          failed++;
+        } else if (task.status === 'DONE' || task.status === 'VERIFIED') {
+          this.completeStepByTask(currentStep.taskId, { resumedFromRestart: true });
+          completed++;
+        } else if (task.status === 'FAILED') {
+          this.failWorkflow(wf.id, `Linked task ${task.id} failed`);
+          failed++;
+        } else {
+          resumed++;
+        }
+      } else {
+        this.advanceStep(wf.id);
+        resumed++;
+      }
+    }
+
+    return { resumed, completed, failed };
+  }
 }

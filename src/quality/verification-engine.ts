@@ -168,10 +168,10 @@ export class QualityVerificationEngine {
     const diffHash = this.gitManager.computeDiffHash(diff);
 
     const secretRegexes = [
-      /(sk-[a-zA-Z0-9]{32,})/,
-      /(ghp_[a-zA-Z0-9]{36,})/,
+      /\bsk-[a-zA-Z0-9]{32,}\b/,
+      /\bghp_[a-zA-Z0-9]{36,}\b/,
       /BEGIN (RSA|OPENSSH|EC|DSA) PRIVATE KEY/,
-      /(AIza[0-9A-Za-z-_]{35})/
+      /\bAIza[0-9A-Za-z-_]{35}\b/
     ];
 
     let foundSecret = false;

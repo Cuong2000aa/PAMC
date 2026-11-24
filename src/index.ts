@@ -112,7 +112,13 @@ export async function bootstrapServer(customDbPath?: string, customPort?: number
     }
   }
 
-  return { server, db, port, host, dbPath, staticDir };
+  // 6. Resume any running workflows persisted across restarts (Decision Q12, Q13)
+  const resumeStats = server.workflowEngine.resumeRunningWorkflows();
+  if (resumeStats.resumed > 0 || resumeStats.completed > 0) {
+    console.log(`[PAMC] Resumed workflows: ${resumeStats.resumed} in progress, ${resumeStats.completed} completed.`);
+  }
+
+  return { server, db, port, host, dbPath, staticDir, resumeStats };
 }
 
 // Run server directly when executed as main module
