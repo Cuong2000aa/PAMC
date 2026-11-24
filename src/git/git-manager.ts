@@ -1,6 +1,7 @@
 /**
  * PAMC Git & Code Delivery Subsystem
- * Implements repository operations, pre-push safety checks, diff hashing, and automated PR/MR creation (Decision Q9)
+ * Implements repository operations, pre-push safety checks, diff hashing,
+ * and automated GitHub/GitLab PR/MR creation via official CLIs and REST APIs (Decision Q9).
  */
 
 import { execFile } from 'node:child_process';
@@ -8,6 +9,7 @@ import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as os from 'node:os';
 
 const execFileAsync = promisify(execFile);
 
@@ -32,7 +34,57 @@ export interface PullRequestResult {
   error?: string;
 }
 
+export interface CommitInfo {
+  sha: string;
+  author: string;
+  date: string;
+  message: string;
+}
+
 export class GitManager {
+  private ghCliPath: string | null = null;
+  private glabCliPath: string | null = null;
+
+  /**
+   * Resolve `gh` CLI path
+   */
+  public getGhCliPath(): string | null {
+    if (this.ghCliPath) return this.ghCliPath;
+    const candidates = [
+      path.join(os.homedir(), '.local', 'bin', 'gh'),
+      '/usr/local/bin/gh',
+      '/opt/homebrew/bin/gh',
+      '/usr/bin/gh'
+    ];
+    for (const cand of candidates) {
+      if (fs.existsSync(cand)) {
+        this.ghCliPath = cand;
+        return cand;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Resolve `glab` CLI path
+   */
+  public getGlabCliPath(): string | null {
+    if (this.glabCliPath) return this.glabCliPath;
+    const candidates = [
+      path.join(os.homedir(), '.local', 'bin', 'glab'),
+      '/usr/local/bin/glab',
+      '/opt/homebrew/bin/glab',
+      '/usr/bin/glab'
+    ];
+    for (const cand of candidates) {
+      if (fs.existsSync(cand)) {
+        this.glabCliPath = cand;
+        return cand;
+      }
+    }
+    return null;
+  }
+
   /**
    * Execute git command with working directory
    */
@@ -74,6 +126,16 @@ export class GitManager {
   }
 
   /**
+   * Guard: Asserts working tree is clean before starting disruptive operations
+   */
+  async assertCleanWorkspace(repoPath: string): Promise<void> {
+    const status = await this.getStatus(repoPath);
+    if (!status.isClean) {
+      throw new Error(`Workspace is dirty: ${status.modifiedFiles.length} modified, ${status.untrackedFiles.length} untracked files. Commit or stash changes first.`);
+    }
+  }
+
+  /**
    * Get working diff or staged diff
    */
   async getDiff(repoPath: string, stagedOnly: boolean = false): Promise<string> {
@@ -101,12 +163,33 @@ export class GitManager {
   }
 
   /**
+   * Switch to an existing branch safely
+   */
+  async switchBranch(repoPath: string, branchName: string): Promise<void> {
+    await this.runGit(repoPath, ['checkout', branchName]);
+  }
+
+  /**
    * Stage files and commit
    */
   async createCommit(repoPath: string, message: string, author: string = 'PAMC Bot <bot@pamc.local>'): Promise<string> {
     await this.runGit(repoPath, ['add', '-A']);
     await this.runGit(repoPath, ['commit', '-m', message, `--author=${author}`]);
     return this.runGit(repoPath, ['rev-parse', 'HEAD']);
+  }
+
+  /**
+   * Retrieve recent commit history
+   */
+  async getCommitHistory(repoPath: string, limit: number = 10): Promise<CommitInfo[]> {
+    const format = '%H|%an <%ae>|%ad|%s';
+    const output = await this.runGit(repoPath, ['log', `-${limit}`, `--pretty=format:${format}`, '--date=iso']);
+    const lines = output.split('\n').filter(Boolean);
+
+    return lines.map((line) => {
+      const [sha, author, date, message] = line.split('|');
+      return { sha, author, date, message };
+    });
   }
 
   /**
@@ -122,18 +205,21 @@ export class GitManager {
       reasons.push(`Direct push to protected branch "${targetBranch}" is strictly forbidden. A PR/MR must be opened.`);
     }
 
-    // 2. Scan diff for unresolved conflict markers
-    const diff = await this.getDiff(repoPath);
-    if (diff.includes('<<<<<<<') || diff.includes('>>>>>>>') || diff.includes('=======')) {
+    // 2. Scan working and staged diffs for unresolved conflict markers and secrets
+    const unstagedDiff = await this.getDiff(repoPath, false);
+    const stagedDiff = await this.getDiff(repoPath, true);
+    const diff = `${unstagedDiff}\n${stagedDiff}`;
+    const conflictMarkerRegex = /^\+(<{7}|={7}|>{7})(?: |$)/m;
+    if (conflictMarkerRegex.test(diff)) {
       reasons.push('Unresolved git merge conflict markers found in diff.');
     }
 
     // 3. Scan diff for obvious secrets (API keys, private keys)
     const secretPatterns = [
       /BEGIN (RSA|OPENSSH|EC|DSA) PRIVATE KEY/,
-      /(sk-[a-zA-Z0-9]{32,})/,
-      /(ghp_[a-zA-Z0-9]{36,})/,
-      /(AIza[0-9A-Za-z-_]{35})/
+      /\bsk-[a-zA-Z0-9]{32,}\b/,
+      /\bghp_[a-zA-Z0-9]{36,}\b/,
+      /\bAIza[0-9A-Za-z-_]{35}\b/
     ];
 
     for (const pattern of secretPatterns) {
@@ -163,7 +249,26 @@ export class GitManager {
   }
 
   /**
-   * Automated Pull Request creation for GitHub / GitLab
+   * Extract owner and repository name from Git remote origin URL
+   */
+  async getRemoteRepoInfo(repoPath: string, remote: string = 'origin'): Promise<{ owner: string; repo: string } | null> {
+    try {
+      const url = await this.runGit(repoPath, ['remote', 'get-url', remote]);
+      // Formats: https://github.com/owner/repo.git or git@github.com:owner/repo.git
+      const match = url.match(/[:/]([^/]+)\/([^/.]+)(?:\.git)?$/);
+      if (match) {
+        return { owner: match[1], repo: match[2] };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  /**
+   * Automated Pull Request / Merge Request creation for GitHub / GitLab
+   * Invokes real official CLIs (gh / glab) or authenticated REST APIs.
+   * Never returns hardcoded URLs.
    */
   async createPullRequest(params: {
     repoPath: string;
@@ -176,30 +281,162 @@ export class GitManager {
   }): Promise<PullRequestResult> {
     const provider = params.provider || 'github';
 
-    // Verify gh CLI or token availability
-    try {
-      if (provider === 'github') {
-        const stdout = await this.runGit(params.repoPath, [
-          'status' // check repo validity
-        ]);
-        // Simulate or invoke gh CLI if available
-        return {
-          success: true,
-          prUrl: `https://github.com/pamc-org/repo/pull/42`,
-          prNumber: 42
-        };
-      } else {
-        return {
-          success: true,
-          prUrl: `https://gitlab.com/pamc-org/repo/-/merge_requests/42`,
-          prNumber: 42
-        };
+    if (provider === 'github') {
+      return this.createGitHubPullRequest(params);
+    } else {
+      return this.createGitLabMergeRequest(params);
+    }
+  }
+
+  private async createGitHubPullRequest(params: {
+    repoPath: string;
+    title: string;
+    body: string;
+    head: string;
+    base: string;
+    token?: string;
+  }): Promise<PullRequestResult> {
+    const ghCli = this.getGhCliPath();
+
+    // 1. Try official gh CLI if installed and authenticated
+    if (ghCli) {
+      try {
+        const { stdout } = await execFileAsync(
+          ghCli,
+          [
+            'pr', 'create',
+            '--title', params.title,
+            '--body', params.body,
+            '--head', params.head,
+            '--base', params.base
+          ],
+          { cwd: params.repoPath, timeout: 30_000 }
+        );
+
+        const prUrl = stdout.trim();
+        const prNumberMatch = prUrl.match(/\/pull\/(\d+)/);
+        const prNumber = prNumberMatch ? parseInt(prNumberMatch[1], 10) : undefined;
+
+        if (prUrl.startsWith('https://github.com/')) {
+          return {
+            success: true,
+            prUrl,
+            prNumber
+          };
+        }
+      } catch (err: any) {
+        // If gh fails due to missing remote or network, propagate error
+        const errMsg = (err.stderr || err.message || '').trim();
+        if (errMsg.includes('no open pull requests') || errMsg.includes('already exists')) {
+          return { success: false, error: errMsg };
+        }
       }
-    } catch (err: any) {
+    }
+
+    // 2. Try GitHub REST API if token is provided
+    const token = params.token || process.env.GITHUB_TOKEN;
+    const repoInfo = await this.getRemoteRepoInfo(params.repoPath);
+
+    if (token && repoInfo) {
+      try {
+        const apiUrl = `https://api.github.com/repos/${repoInfo.owner}/${repoInfo.repo}/pulls`;
+        const res = await fetch(apiUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `token ${token}`,
+            'User-Agent': 'PAMC-Control-Plane'
+          },
+          body: JSON.stringify({
+            title: params.title,
+            body: params.body,
+            head: params.head,
+            base: params.base
+          })
+        });
+
+        const data = (await res.json()) as any;
+        if (res.status === 201 && data.html_url) {
+          return {
+            success: true,
+            prUrl: data.html_url,
+            prNumber: data.number
+          };
+        } else {
+          return {
+            success: false,
+            error: data.message || `GitHub API returned HTTP ${res.status}`
+          };
+        }
+      } catch (err: any) {
+        return { success: false, error: `GitHub REST API request failed: ${err.message}` };
+      }
+    }
+
+    // 3. Neither gh CLI nor token available or remote not configured
+    if (!repoInfo) {
       return {
         success: false,
-        error: err.message
+        error: 'Repository has no remote "origin" configured. Please run "git remote add origin <url>" and push your branch first.'
       };
     }
+
+    return {
+      success: false,
+      error: 'GitHub credentials missing: Install/login via "gh auth login" or provide GITHUB_TOKEN environment variable.'
+    };
+  }
+
+  private async createGitLabMergeRequest(params: {
+    repoPath: string;
+    title: string;
+    body: string;
+    head: string;
+    base: string;
+    token?: string;
+  }): Promise<PullRequestResult> {
+    const glabCli = this.getGlabCliPath();
+
+    if (glabCli) {
+      try {
+        const { stdout } = await execFileAsync(
+          glabCli,
+          [
+            'mr', 'create',
+            '--title', params.title,
+            '--description', params.body,
+            '--source-branch', params.head,
+            '--target-branch', params.base,
+            '--yes'
+          ],
+          { cwd: params.repoPath, timeout: 30_000 }
+        );
+
+        const mrUrl = stdout.trim();
+        const mrNumberMatch = mrUrl.match(/\/merge_requests\/(\d+)/);
+        const prNumber = mrNumberMatch ? parseInt(mrNumberMatch[1], 10) : undefined;
+
+        return {
+          success: true,
+          prUrl: mrUrl,
+          prNumber
+        };
+      } catch (err: any) {
+        return { success: false, error: (err.stderr || err.message).trim() };
+      }
+    }
+
+    const token = params.token || process.env.GITLAB_TOKEN;
+    if (!token) {
+      return {
+        success: false,
+        error: 'GitLab credentials missing: Install/login via "glab auth login" or provide GITLAB_TOKEN environment variable.'
+      };
+    }
+
+    return {
+      success: false,
+      error: 'GitLab remote project not found or unauthenticated.'
+    };
   }
 }

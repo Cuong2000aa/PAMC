@@ -1,9 +1,10 @@
 /**
  * PAMC Quality Verification Engine
  * Executes real commands, captures evidence, calculates diff hashes, and enforces PASS/FAIL/UNKNOWN states (Q3, Q10)
+ * Hardened with safe command validation, timeout cancellation, and secret redaction in logs.
  */
 
-import { exec } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -16,9 +17,10 @@ import type {
   Task
 } from '../core/types.js';
 import { GitManager } from '../git/git-manager.js';
+import { secretManager } from '../security/secret-manager.js';
 import { eventBus } from '../core/event-bus.js';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export interface VerificationReport {
   taskId: string;
@@ -31,6 +33,10 @@ export interface VerificationReport {
 
 export class QualityVerificationEngine {
   private gitManager = new GitManager();
+  private static allowedExecutables = new Set([
+    'npm', 'npx', 'node', 'tsc', 'git', 'python3', 'python', 'pytest',
+    'cargo', 'go', 'dotnet', 'flutter', 'echo', 'sh'
+  ]);
 
   constructor(
     private qualityRepo: QualityRepository,
@@ -43,6 +49,34 @@ export class QualityVerificationEngine {
   }
 
   /**
+   * Safely parse command line into executable binary and argument array
+   */
+  private parseCommand(commandStr: string): { file: string; args: string[] } {
+    const trimmed = commandStr.trim();
+    if (!trimmed) {
+      throw new Error('Command string cannot be empty');
+    }
+
+    const tokens: string[] = [];
+    const regex = /[^\s"']+|"([^"]*)"|'([^']*)'/g;
+    let match;
+    while ((match = regex.exec(trimmed)) !== null) {
+      tokens.push(match[1] || match[2] || match[0]);
+    }
+
+    const file = tokens[0];
+    const args = tokens.slice(1);
+
+    // Validate binary against allowed list
+    const baseBinary = path.basename(file).toLowerCase();
+    if (!QualityVerificationEngine.allowedExecutables.has(baseBinary)) {
+      throw new Error(`Security violation: Executable "${baseBinary}" is not in the PAMC allowed tools whitelist`);
+    }
+
+    return { file, args };
+  }
+
+  /**
    * Execute a single concrete verification command and store evidence
    */
   async executeCheck(params: {
@@ -52,34 +86,47 @@ export class QualityVerificationEngine {
     checkType: QualityCheckType;
     command: string;
     cwd: string;
+    timeoutMs?: number;
   }): Promise<QualityCheckResult> {
     const timestamp = Date.now();
     let status: QualityCheckStatus = 'UNKNOWN';
     let exitCode = -1;
-    let output = '';
+    let rawOutput = '';
+
+    // Validate working directory
+    if (!fs.existsSync(params.cwd) || !fs.statSync(params.cwd).isDirectory()) {
+      throw new Error(`Invalid working directory: ${params.cwd} does not exist or is not a directory`);
+    }
+
+    // Validate executable before execution - throws immediately on security violation
+    const { file, args } = this.parseCommand(params.command);
 
     try {
-      const res = await execAsync(params.command, {
+      const res = await execFileAsync(file, args, {
         cwd: params.cwd,
-        timeout: 120_000,
+        timeout: params.timeoutMs || 120_000,
         maxBuffer: 5 * 1024 * 1024
       });
-      output = (res.stdout + '\n' + res.stderr).trim();
+
+      rawOutput = (res.stdout + '\n' + res.stderr).trim();
       exitCode = 0;
       status = 'PASS';
     } catch (err: any) {
       exitCode = typeof err.code === 'number' ? err.code : 1;
-      output = ((err.stdout || '') + '\n' + (err.stderr || '') + '\n' + (err.message || '')).trim();
+      rawOutput = ((err.stdout || '') + '\n' + (err.stderr || '') + '\n' + (err.message || '')).trim();
       status = 'FAIL';
     }
 
-    // Write full output to evidence file
+    // Strictly redact any sensitive tokens or credentials from log output
+    const sanitizedOutput = secretManager.redact(rawOutput);
+
+    // Write sanitized output to evidence file
     const evidenceFile = path.join(
       this.evidenceDir,
       `${params.taskId}-${params.checkType}-${params.commitSha.substring(0, 7)}-${timestamp}.log`
     );
     try {
-      fs.writeFileSync(evidenceFile, output, 'utf-8');
+      fs.writeFileSync(evidenceFile, sanitizedOutput, 'utf-8');
     } catch {}
 
     const result = this.qualityRepo.recordCheck({
@@ -90,14 +137,14 @@ export class QualityVerificationEngine {
       status,
       command: params.command,
       exitCode,
-      outputSummary: output.substring(0, 1000),
+      outputSummary: sanitizedOutput.substring(0, 1000),
       evidencePath: evidenceFile
     });
 
     eventBus.publish('quality.checked', { result });
 
     this.auditRepo.log(
-      'SYSTEM',
+      'system',
       'SYSTEM',
       'EXECUTE_QUALITY_CHECK',
       'quality_checks',

@@ -1,6 +1,7 @@
 /**
  * PAMC Standard Multi-IDE Adapter Interface
- * Defines uniform lifecycle and capabilities across Cursor, Antigravity, and Claude Code
+ * Defines uniform lifecycle, authentication, ACP/stdio transport, and capabilities
+ * across Cursor, Antigravity, and Claude Code (Section 6.3)
  */
 
 import type { AgentProvider, AgentRuntime } from '../core/types.js';
@@ -29,7 +30,19 @@ export interface AgentSession {
   sessionId: string;
   adapterId: string;
   agentId: string;
-  status: 'ACTIVE' | 'PAUSED' | 'COMPLETED' | 'FAILED' | 'DISCONNECTED';
+  status:
+    | 'OFFLINE'
+    | 'INITIALIZING'
+    | 'AUTHENTICATING'
+    | 'READY'
+    | 'BUSY'
+    | 'WAITING_FOR_PERMISSION'
+    | 'ACTIVE'
+    | 'PAUSED'
+    | 'COMPLETED'
+    | 'FAILED'
+    | 'STOPPING'
+    | 'DISCONNECTED';
   startedAt: number;
   metadata?: Record<string, unknown>;
 }
@@ -66,7 +79,7 @@ export interface IIDEAdapter {
   readonly runtime: AgentRuntime;
 
   /**
-   * Probes local environment for the presence of the IDE/runtime
+   * Probes local environment for executable binaries and config directories
    */
   discover(): Promise<boolean>;
 
@@ -76,14 +89,34 @@ export interface IIDEAdapter {
   connect(): Promise<ConnectionResult>;
 
   /**
-   * Reports truthfully supported capabilities (does NOT fake unsupported features)
+   * Reports truthfully supported capabilities
    */
   getCapabilities(): AdapterCapability[];
+
+  /**
+   * Initializes adapter and verifies runtime environment
+   */
+  initialize(): Promise<boolean>;
+
+  /**
+   * Checks runtime health and responsiveness
+   */
+  healthCheck(): Promise<{ healthy: boolean; details?: string }>;
+
+  /**
+   * Validates local or provider credentials
+   */
+  authenticate(): Promise<boolean>;
 
   /**
    * Starts a new execution session with the agent
    */
   createSession(agentId: string, workspacePath: string): Promise<AgentSession>;
+
+  /**
+   * Loads an existing session by ID
+   */
+  loadSession(sessionId: string): Promise<AgentSession | null>;
 
   /**
    * Dispatches task payload to the active session
@@ -101,6 +134,21 @@ export interface IIDEAdapter {
   streamEvents(sessionId: string): AsyncIterable<NormalizedEvent>;
 
   /**
+   * Companion alias for streamEvents
+   */
+  receiveEvents(sessionId: string): AsyncIterable<NormalizedEvent>;
+
+  /**
+   * Retrieve final task output and changed files
+   */
+  getResult(executionId: string): Promise<{ success: boolean; output: string; filesChanged?: string[] }>;
+
+  /**
+   * Cancels a running task execution
+   */
+  cancelTask(executionId: string): Promise<void>;
+
+  /**
    * Cancels an active session
    */
   cancelSession(sessionId: string): Promise<void>;
@@ -109,4 +157,9 @@ export interface IIDEAdapter {
    * Cleans up sessions and disconnects
    */
   disconnect(): Promise<void>;
+
+  /**
+   * Disposes all process resources and listeners
+   */
+  dispose(): Promise<void>;
 }

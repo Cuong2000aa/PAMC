@@ -12,7 +12,7 @@
     "build": "tsc && node scripts/copy-assets.js",
     "start": "node dist/src/index.js",
     "dev": "tsc -w",
-    "test": "node --test dist/tests/**/*.test.js",
+    "test": "NODE_ENV=test node --test dist/tests/**/*.test.js",
     "lint": "tsc --noEmit",
     "backup": "node ./bin/pamc.js backup",
     "restore": "node ./bin/pamc.js restore",

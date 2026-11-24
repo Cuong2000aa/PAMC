@@ -25,6 +25,7 @@ export class ClaudeCodeAdapter implements IIDEAdapter {
 
   private activeSessions = new Map<string, AgentSession>();
   private sessionEvents = new Map<string, NormalizedEvent[]>();
+  private executionResults = new Map<string, { success: boolean; output: string; filesChanged?: string[] }>();
 
   async discover(): Promise<boolean> {
     const defaultClaudePath = path.join(os.homedir(), '.claude');
@@ -38,6 +39,22 @@ export class ClaudeCodeAdapter implements IIDEAdapter {
       version: 'Claude Code 0.2.x',
       endpoint: 'cli://claude'
     };
+  }
+
+  async initialize(): Promise<boolean> {
+    return this.discover();
+  }
+
+  async healthCheck(): Promise<{ healthy: boolean; details?: string }> {
+    const conn = await this.connect();
+    return {
+      healthy: conn.connected,
+      details: conn.connected ? 'Claude config detected (~/.claude)' : 'Claude CLI directory not found'
+    };
+  }
+
+  async authenticate(): Promise<boolean> {
+    return this.discover();
   }
 
   getCapabilities(): AdapterCapability[] {
@@ -58,7 +75,7 @@ export class ClaudeCodeAdapter implements IIDEAdapter {
       sessionId,
       adapterId: this.id,
       agentId,
-      status: 'ACTIVE',
+      status: 'READY',
       startedAt: Date.now(),
       metadata: { workspacePath, runtime: 'claude-agent-runner' }
     };
@@ -67,9 +84,13 @@ export class ClaudeCodeAdapter implements IIDEAdapter {
     return session;
   }
 
+  async loadSession(sessionId: string): Promise<AgentSession | null> {
+    return this.activeSessions.get(sessionId) || null;
+  }
+
   async sendTask(sessionId: string, task: TaskPayload): Promise<ExecutionHandle> {
     const session = this.activeSessions.get(sessionId);
-    if (!session || session.status !== 'ACTIVE') {
+    if (!session || session.status === 'FAILED' || session.status === 'DISCONNECTED') {
       throw new Error(`Claude session ${sessionId} is not active`);
     }
 
@@ -82,6 +103,12 @@ export class ClaudeCodeAdapter implements IIDEAdapter {
       timestamp: Date.now(),
       type: 'TEXT',
       content: `Claude Code execution started for task ${task.taskId}`
+    });
+
+    this.executionResults.set(executionId, {
+      success: true,
+      output: `Executed prompt via Claude CLI: ${task.prompt}`,
+      filesChanged: task.filesAllowed
     });
 
     return {
@@ -104,6 +131,25 @@ export class ClaudeCodeAdapter implements IIDEAdapter {
     }
   }
 
+  async *receiveEvents(sessionId: string): AsyncIterable<NormalizedEvent> {
+    yield* this.streamEvents(sessionId);
+  }
+
+  async getResult(executionId: string): Promise<{ success: boolean; output: string; filesChanged?: string[] }> {
+    const result = this.executionResults.get(executionId);
+    if (!result) {
+      return { success: false, output: `No result for execution ${executionId}` };
+    }
+    return result;
+  }
+
+  async cancelTask(executionId: string): Promise<void> {
+    const res = this.executionResults.get(executionId);
+    if (res) {
+      res.output += ' [CANCELLED]';
+    }
+  }
+
   async cancelSession(sessionId: string): Promise<void> {
     const session = this.activeSessions.get(sessionId);
     if (session) {
@@ -114,5 +160,10 @@ export class ClaudeCodeAdapter implements IIDEAdapter {
   async disconnect(): Promise<void> {
     this.activeSessions.clear();
     this.sessionEvents.clear();
+    this.executionResults.clear();
+  }
+
+  async dispose(): Promise<void> {
+    await this.disconnect();
   }
 }

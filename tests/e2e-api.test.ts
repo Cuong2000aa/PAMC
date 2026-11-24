@@ -17,7 +17,11 @@ describe('PAMC End-to-End API & Integration Suite', () => {
   const TEST_PORT = 3998;
   const TEST_HOST = '127.0.0.1';
   const BASE_URL = `http://${TEST_HOST}:${TEST_PORT}`;
-  const WS_URL = `ws://${TEST_HOST}:${TEST_PORT}/ws`;
+  const WS_URL = `ws://${TEST_HOST}:${TEST_PORT}/ws?token=pamc_admin_token_local`;
+  const AUTH_HEADERS = {
+    'Content-Type': 'application/json',
+    'Authorization': 'Bearer pamc_admin_token_local'
+  };
 
   const testDbDir = path.resolve('data', 'test-e2e');
   const testDbPath = path.join(testDbDir, 'pamc-e2e.db');
@@ -75,7 +79,7 @@ describe('PAMC End-to-End API & Integration Suite', () => {
     // 1. Create a project
     const projRes = await fetch(`${BASE_URL}/api/projects`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: AUTH_HEADERS,
       body: JSON.stringify({
         name: 'E2E Mission Control Test Project',
         slug: 'e2e-test-proj',
@@ -100,7 +104,7 @@ describe('PAMC End-to-End API & Integration Suite', () => {
     // 2. Register an agent
     const agentRes = await fetch(`${BASE_URL}/api/agents`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: AUTH_HEADERS,
       body: JSON.stringify({
         id: 'agent-e2e-antigravity',
         name: 'E2E Antigravity Agent',
@@ -120,7 +124,7 @@ describe('PAMC End-to-End API & Integration Suite', () => {
     // 3. Create a task in READY state
     const taskRes = await fetch(`${BASE_URL}/api/tasks`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: AUTH_HEADERS,
       body: JSON.stringify({
         projectId: createdProj.id,
         title: 'Design distributed event bus',
@@ -142,7 +146,9 @@ describe('PAMC End-to-End API & Integration Suite', () => {
     assert.equal(createdTask.requiredRole, 'ARCHITECT');
 
     // 4. List tasks and verify created task is present
-    const listRes = await fetch(`${BASE_URL}/api/tasks?projectId=${createdProj.id}`);
+    const listRes = await fetch(`${BASE_URL}/api/tasks?projectId=${createdProj.id}`, {
+      headers: AUTH_HEADERS
+    });
     assert.equal(listRes.status, 200);
     const tasks = (await listRes.json()) as any[];
     assert.ok(Array.isArray(tasks));
@@ -154,7 +160,7 @@ describe('PAMC End-to-End API & Integration Suite', () => {
     // 1. Agent pulls an eligible task
     const pullRes = await fetch(`${BASE_URL}/api/dispatch/pull`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: AUTH_HEADERS,
       body: JSON.stringify({
         agentId: 'agent-e2e-antigravity'
       })
@@ -171,7 +177,7 @@ describe('PAMC End-to-End API & Integration Suite', () => {
     // 2. Renew lease
     const renewRes = await fetch(`${BASE_URL}/api/dispatch/renew`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: AUTH_HEADERS,
       body: JSON.stringify({
         taskId: pullData.task.id,
         agentId: 'agent-e2e-antigravity',
@@ -211,7 +217,7 @@ describe('PAMC End-to-End API & Integration Suite', () => {
     // Trigger an action that emits an event
     await fetch(`${BASE_URL}/api/workspace/locks/acquire`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: AUTH_HEADERS,
       body: JSON.stringify({
         filePath: 'src/core/test-ws.ts',
         agentId: 'agent-e2e-antigravity',

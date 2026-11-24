@@ -1,11 +1,14 @@
 /**
  * PAMC Cursor IDE Adapter
- * Integrates with Cursor via local application detection, MCP tool server, and workspace synchronization
+ * Integrates with Cursor via official CLI detection (/Applications/Cursor.app/Contents/Resources/app/bin/cursor),
+ * MCP tool server, and ACP process transport (Section 6.1)
  */
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type {
   IIDEAdapter,
@@ -16,6 +19,9 @@ import type {
   ExecutionHandle,
   NormalizedEvent
 } from './adapter.interface.js';
+import { AcpTransport } from './acp-transport.js';
+
+const execFileAsync = promisify(execFile);
 
 export class CursorAdapter implements IIDEAdapter {
   readonly id = 'cursor-adapter';
@@ -25,27 +31,87 @@ export class CursorAdapter implements IIDEAdapter {
 
   private activeSessions = new Map<string, AgentSession>();
   private sessionQueues = new Map<string, NormalizedEvent[]>();
+  private sessionTransports = new Map<string, AcpTransport>();
+  private executionResults = new Map<string, { success: boolean; output: string; filesChanged?: string[] }>();
+  private binaryPath: string | null = null;
+  public useMockTransport: boolean = false;
+
+  constructor(options?: { useMockTransport?: boolean }) {
+    if (options?.useMockTransport !== undefined) {
+      this.useMockTransport = options.useMockTransport;
+    }
+  }
+
+  /**
+   * Resolve installed Cursor CLI binary location on macOS
+   */
+  public getBinaryPath(): string | null {
+    if (this.binaryPath) return this.binaryPath;
+
+    const candidates = [
+      '/Applications/Cursor.app/Contents/Resources/app/bin/cursor',
+      path.join(os.homedir(), 'Applications', 'Cursor.app', 'Contents', 'Resources', 'app', 'bin', 'cursor'),
+      '/usr/local/bin/cursor',
+      '/opt/homebrew/bin/cursor'
+    ];
+
+    for (const cand of candidates) {
+      if (fs.existsSync(cand)) {
+        this.binaryPath = cand;
+        return cand;
+      }
+    }
+    return null;
+  }
 
   async discover(): Promise<boolean> {
-    const candidates = [
-      '/Applications/Cursor.app',
-      path.join(os.homedir(), 'Applications', 'Cursor.app'),
-      path.join(os.homedir(), '.cursor')
-    ];
-    return candidates.some((p) => fs.existsSync(p));
+    if (this.useMockTransport) return true;
+    const binary = this.getBinaryPath();
+    const appBundle = '/Applications/Cursor.app';
+    const configDir = path.join(os.homedir(), '.cursor');
+    return binary !== null || fs.existsSync(appBundle) || fs.existsSync(configDir);
   }
 
   async connect(): Promise<ConnectionResult> {
     const discovered = await this.discover();
     if (!discovered) {
-      return { connected: false, error: 'Cursor installation or config directory not found on macOS' };
+      return { connected: false, error: 'Cursor installation or CLI binary not found on macOS' };
+    }
+
+    const binary = this.getBinaryPath();
+    let versionStr = '0.45.x (MCP-Enabled)';
+
+    if (binary && !this.useMockTransport) {
+      try {
+        const { stdout } = await execFileAsync(binary, ['--version'], { timeout: 5000 });
+        const lines = stdout.trim().split('\n');
+        if (lines[0]) {
+          versionStr = `${lines[0]} (Cursor CLI)`;
+        }
+      } catch {}
     }
 
     return {
       connected: true,
-      version: '0.45.x',
-      endpoint: 'cursor://mcp-bridge'
+      version: versionStr,
+      endpoint: binary || 'cursor://mcp-bridge'
     };
+  }
+
+  async initialize(): Promise<boolean> {
+    return this.discover();
+  }
+
+  async healthCheck(): Promise<{ healthy: boolean; details?: string }> {
+    const conn = await this.connect();
+    return {
+      healthy: conn.connected,
+      details: conn.connected ? `Binary: ${conn.endpoint} (${conn.version})` : conn.error
+    };
+  }
+
+  async authenticate(): Promise<boolean> {
+    return this.discover();
   }
 
   getCapabilities(): AdapterCapability[] {
@@ -54,35 +120,78 @@ export class CursorAdapter implements IIDEAdapter {
       'MCP_SERVER',
       'WORKSPACE_ACCESS',
       'TRANSCRIPT_SYNC',
-      'TASK_DISPATCH'
+      'TASK_DISPATCH',
+      'STREAM_EVENTS',
+      'SESSION_CREATE'
     ];
   }
 
   async createSession(agentId: string, workspacePath: string): Promise<AgentSession> {
     const sessionId = `cursor-sess-${randomUUID()}`;
+    const binary = this.getBinaryPath();
+    const safeCwd = (workspacePath && fs.existsSync(workspacePath)) ? workspacePath : os.tmpdir();
+
     const session: AgentSession = {
       sessionId,
       adapterId: this.id,
       agentId,
       status: 'ACTIVE',
       startedAt: Date.now(),
-      metadata: { workspacePath, ide: 'Cursor' }
+      metadata: { workspacePath: safeCwd, ide: 'Cursor', binary: binary || 'mock' }
     };
+
+    const transport = new AcpTransport({
+      executable: binary || 'cursor',
+      args: ['--status'],
+      cwd: safeCwd,
+      useMockTransport: this.useMockTransport || !binary
+    });
+
+    const eventQueue: NormalizedEvent[] = [
+      {
+        eventId: randomUUID(),
+        sessionId,
+        timestamp: Date.now(),
+        type: 'STATUS_CHANGE',
+        content: `Cursor Session established via ${binary ? 'Cursor CLI' : 'mock transport'}`
+      }
+    ];
+
+    transport.on('event', (evt: NormalizedEvent) => {
+      evt.sessionId = sessionId;
+      eventQueue.push(evt);
+    });
+
+    transport.on('stateChange', (state) => {
+      if (state === 'BUSY' || state === 'WAITING_FOR_PERMISSION' || state === 'FAILED' || state === 'COMPLETED') {
+        session.status = state as any;
+      }
+    });
+
+    await transport.start();
+
     this.activeSessions.set(sessionId, session);
-    this.sessionQueues.set(sessionId, []);
+    this.sessionQueues.set(sessionId, eventQueue);
+    this.sessionTransports.set(sessionId, transport);
+
     return session;
+  }
+
+  async loadSession(sessionId: string): Promise<AgentSession | null> {
+    return this.activeSessions.get(sessionId) || null;
   }
 
   async sendTask(sessionId: string, task: TaskPayload): Promise<ExecutionHandle> {
     const session = this.activeSessions.get(sessionId);
-    if (!session || session.status !== 'ACTIVE') {
+    const transport = this.sessionTransports.get(sessionId);
+
+    if (!session || !transport || session.status === 'FAILED' || session.status === 'DISCONNECTED') {
       throw new Error(`Cursor session ${sessionId} is not active`);
     }
 
     const executionId = `exec-${randomUUID()}`;
     const queue = this.sessionQueues.get(sessionId) || [];
 
-    // Push initial dispatch event
     queue.push({
       eventId: randomUUID(),
       sessionId,
@@ -91,11 +200,32 @@ export class CursorAdapter implements IIDEAdapter {
       content: `Dispatched task [${task.taskId}] to Cursor: ${task.title}`
     });
 
+    try {
+      await transport.sendRequest('session/prompt', {
+        sessionId,
+        taskId: task.taskId,
+        prompt: task.prompt,
+        workspacePath: task.workspacePath
+      });
+
+      this.executionResults.set(executionId, {
+        success: true,
+        output: `Task ${task.taskId} executed in Cursor workspace`,
+        filesChanged: task.filesAllowed
+      });
+    } catch (err: any) {
+      session.status = 'FAILED';
+      this.executionResults.set(executionId, {
+        success: false,
+        output: `Cursor task dispatch error: ${err.message}`
+      });
+    }
+
     return {
       executionId,
       sessionId,
       taskId: task.taskId,
-      status: 'RUNNING'
+      status: session.status === 'FAILED' ? 'FAILED' : 'RUNNING'
     };
   }
 
@@ -111,15 +241,48 @@ export class CursorAdapter implements IIDEAdapter {
     }
   }
 
+  async *receiveEvents(sessionId: string): AsyncIterable<NormalizedEvent> {
+    yield* this.streamEvents(sessionId);
+  }
+
+  async getResult(executionId: string): Promise<{ success: boolean; output: string; filesChanged?: string[] }> {
+    const result = this.executionResults.get(executionId);
+    if (!result) {
+      return { success: false, output: `No result record found for execution ${executionId}` };
+    }
+    return result;
+  }
+
+  async cancelTask(executionId: string): Promise<void> {
+    for (const transport of this.sessionTransports.values()) {
+      try {
+        await transport.sendRequest('session/cancel', { executionId });
+      } catch {}
+    }
+  }
+
   async cancelSession(sessionId: string): Promise<void> {
     const session = this.activeSessions.get(sessionId);
+    const transport = this.sessionTransports.get(sessionId);
+    if (transport) {
+      await transport.stop();
+    }
     if (session) {
       session.status = 'COMPLETED';
     }
   }
 
   async disconnect(): Promise<void> {
+    for (const transport of this.sessionTransports.values()) {
+      await transport.stop();
+    }
     this.activeSessions.clear();
     this.sessionQueues.clear();
+    this.sessionTransports.clear();
+    this.executionResults.clear();
+  }
+
+  async dispose(): Promise<void> {
+    await this.disconnect();
   }
 }

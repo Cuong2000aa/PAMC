@@ -45,10 +45,11 @@ export class AdapterRegistry {
   }
 }
 
-export function createDefaultAdapterRegistry(): AdapterRegistry {
+export function createDefaultAdapterRegistry(options?: { useMockTransport?: boolean }): AdapterRegistry {
+  const isTest = process.env.NODE_ENV === 'test' || options?.useMockTransport;
   const registry = new AdapterRegistry();
-  registry.register(new CursorAdapter());
-  registry.register(new AntigravityAdapter());
+  registry.register(new CursorAdapter({ useMockTransport: isTest }));
+  registry.register(new AntigravityAdapter({ useMockTransport: isTest }));
   registry.register(new ClaudeCodeAdapter());
   return registry;
 }
