@@ -9,7 +9,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type {
@@ -21,6 +21,7 @@ import type {
   ExecutionHandle,
   NormalizedEvent
 } from './adapter.interface.js';
+import { eventBus } from '../core/event-bus.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -33,6 +34,7 @@ export class CursorAdapter implements IIDEAdapter {
   private activeSessions = new Map<string, AgentSession>();
   private sessionQueues = new Map<string, NormalizedEvent[]>();
   private executionResults = new Map<string, { success: boolean; output: string; filesChanged?: string[]; blockedReason?: string }>();
+  private runningProcesses = new Map<string, ChildProcess>();
   private binaryPath: string | null = null;
   public useMockTransport: boolean = false;
 
@@ -278,6 +280,21 @@ export class CursorAdapter implements IIDEAdapter {
     });
 
     if (this.useMockTransport) {
+      const chunkMsg = `[MOCKED_ORCHESTRATION] Executing task [${task.taskId}] on Cursor IDE: ${task.title}`;
+      queue.push({
+        eventId: randomUUID(),
+        sessionId,
+        timestamp: Date.now(),
+        type: 'TEXT',
+        content: chunkMsg
+      });
+      eventBus.publish('agent.stream_chunk' as any, {
+        sessionId,
+        taskId: task.taskId,
+        provider: 'cursor',
+        chunk: chunkMsg
+      });
+
       queue.push({
         eventId: randomUUID(),
         sessionId,
@@ -300,7 +317,7 @@ export class CursorAdapter implements IIDEAdapter {
       };
     }
 
-    // Real Cursor CLI execution via `cursor agent`
+    // Real Cursor CLI execution via `cursor agent` with live streaming
     const binary = this.getBinaryPath();
     if (!binary) {
       throw new Error('Cursor CLI binary not available for real execution');
@@ -312,10 +329,62 @@ export class CursorAdapter implements IIDEAdapter {
     }
     args.push(task.prompt);
 
+    let stdoutData = '';
+    let stderrData = '';
+
     try {
-      const { stdout, stderr } = await execFileAsync(binary, args, {
-        cwd: task.workspacePath,
-        timeout: 120000
+      const child = spawn(binary, args, { cwd: task.workspacePath });
+      this.runningProcesses.set(executionId, child);
+
+      child.stdout.on('data', (chunk) => {
+        const text = chunk.toString();
+        stdoutData += text;
+        queue.push({
+          eventId: randomUUID(),
+          sessionId,
+          timestamp: Date.now(),
+          type: 'TEXT',
+          content: text
+        });
+        eventBus.publish('agent.stream_chunk' as any, {
+          sessionId,
+          taskId: task.taskId,
+          provider: 'cursor',
+          chunk: text
+        });
+      });
+
+      child.stderr.on('data', (chunk) => {
+        const text = chunk.toString();
+        stderrData += text;
+        queue.push({
+          eventId: randomUUID(),
+          sessionId,
+          timestamp: Date.now(),
+          type: 'TEXT',
+          content: text
+        });
+        eventBus.publish('agent.stream_chunk' as any, {
+          sessionId,
+          taskId: task.taskId,
+          provider: 'cursor',
+          chunk: text
+        });
+      });
+
+      await new Promise<void>((resolve, reject) => {
+        child.on('close', (code) => {
+          this.runningProcesses.delete(executionId);
+          if (code === 0) {
+            resolve();
+          } else {
+            reject(new Error(`Cursor agent process exited with code ${code}: ${stderrData || stdoutData}`));
+          }
+        });
+        child.on('error', (err) => {
+          this.runningProcesses.delete(executionId);
+          reject(err);
+        });
       });
 
       // Independently inspect actual workspace changes via git porcelain
@@ -333,7 +402,7 @@ export class CursorAdapter implements IIDEAdapter {
 
       this.executionResults.set(executionId, {
         success: true,
-        output: stdout || stderr || `Cursor agent task ${task.taskId} finished`,
+        output: stdoutData || stderrData || `Cursor agent task ${task.taskId} finished`,
         filesChanged: actualChanged
       });
     } catch (err: any) {
@@ -377,6 +446,13 @@ export class CursorAdapter implements IIDEAdapter {
   }
 
   async cancelTask(executionId: string): Promise<void> {
+    const runningProc = this.runningProcesses.get(executionId);
+    if (runningProc) {
+      try {
+        runningProc.kill('SIGTERM');
+      } catch {}
+      this.runningProcesses.delete(executionId);
+    }
     const result = this.executionResults.get(executionId);
     if (result) {
       result.output += ' [CANCELLED]';

@@ -229,6 +229,10 @@
             refreshData();
             return;
           }
+          if (envelope.type === 'agent.stream_chunk' && envelope.payload) {
+            handleStreamChunk(envelope.payload);
+            return;
+          }
           console.log('[PAMC WS Event]', envelope);
           refreshData();
         } catch {}
@@ -607,11 +611,21 @@
                           <i class="fa-solid fa-sitemap"></i> Decompose & Plan
                         </button>
                       ` : ''}
+                      ${(m.status === 'RUNNING' || m.status === 'DRAFT' || m.status === 'PLANNED') ? `
+                        <button onclick="triggerRunMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white font-medium flex items-center gap-1.5 shadow-lg shadow-emerald-500/20">
+                          <i class="fa-solid fa-play"></i> Run Autonomous Mission
+                        </button>
+                      ` : ''}
+                      ${m.status === 'WAITING_APPROVAL' ? `
+                        <span class="px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-mono flex items-center gap-1.5 animate-pulse">
+                          <i class="fa-solid fa-circle-exclamation"></i> Awaiting Human Signoff
+                        </span>
+                      ` : ''}
                       <button onclick="triggerSyncMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 border border-slate-700 font-medium flex items-center gap-1.5">
                         <i class="fa-solid fa-rotate"></i> Sync DAG
                       </button>
-                      ${m.status !== 'DELIVERED' ? `
-                        <button onclick="triggerDeliverMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white font-medium flex items-center gap-1.5">
+                      ${m.status !== 'DELIVERED' && m.status !== 'COMPLETED' ? `
+                        <button onclick="triggerDeliverMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs text-white font-medium flex items-center gap-1.5">
                           <i class="fa-solid fa-code-pull-request"></i> Deliver (PR)
                         </button>
                       ` : `
@@ -667,6 +681,11 @@
 
                             <div class="pt-2 border-t border-slate-700/50 flex items-center justify-between text-[11px]">
                               <button onclick="showTaskDetailModal('${t.id}')" class="text-brand-400 hover:underline">View Spec</button>
+                              ${t.status === 'WAITING_FOR_HUMAN' ? `
+                                <button onclick="triggerApproveTask('${t.id}')" class="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-[10px] text-slate-950 font-bold flex items-center gap-1 shadow animate-pulse">
+                                  <i class="fa-solid fa-user-check"></i> Sign Off & Resume
+                                </button>
+                              ` : ''}
                               ${(t.status === 'VERIFYING' || t.status === 'REVIEW' || t.status === 'IN_PROGRESS') ? `
                                 <button onclick="triggerReviewEvaluate('${t.id}')" class="px-2 py-1 rounded bg-purple-600 hover:bg-purple-500 text-[10px] text-white flex items-center gap-1">
                                   <i class="fa-solid fa-magnifying-glass-check"></i> Evaluate Review
@@ -683,6 +702,20 @@
             }).join('')}
           </div>
         `}
+
+        <!-- Live Agent Execution Terminal & Stream Console -->
+        <div class="mt-6 p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
+          <div class="flex items-center justify-between">
+            <h4 class="text-xs font-bold uppercase tracking-wider text-slate-300 font-mono flex items-center gap-2">
+              <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+              Live Agent Execution Console &amp; Stream
+            </h4>
+            <button onclick="clearLiveLogs()" class="text-[10px] text-slate-500 hover:text-slate-300 font-mono px-2 py-0.5 rounded bg-slate-800 border border-slate-700">Clear</button>
+          </div>
+          <div id="live-stream-terminal" class="h-44 overflow-y-auto p-3 rounded-lg bg-black/60 border border-slate-800 font-mono text-[11px] text-emerald-400 space-y-1">
+            <div class="text-slate-500">// Real-time agent process logs and reasoning will stream here...</div>
+          </div>
+        </div>
       `;
     }
 
@@ -1635,6 +1668,65 @@
       } catch (err) {
         alert('Delivery failed: ' + err.message);
       }
+    }
+
+    async function triggerRunMission(missionId) {
+      try {
+        const res = await api(`/api/missions/${missionId}/run`, {
+          method: 'POST',
+          body: JSON.stringify({ autoDeliver: true })
+        });
+        if (res.status === 'COMPLETED') {
+          alert(`Mission completed successfully!\nDelivery: ${res.deliveryUrl || 'Direct merge'}`);
+        } else if (res.status === 'WAITING_APPROVAL') {
+          alert(`Mission paused for human signoff at task: ${res.pausedTaskId || 'High-Risk Task'}\nPlease review and click "Sign Off & Resume".`);
+        } else if (res.status === 'FAILED') {
+          alert(`Mission execution halted: ${res.message}`);
+        } else {
+          alert(`Mission run response: ${res.status}`);
+        }
+        await refreshData();
+      } catch (err) {
+        alert('Mission run failed: ' + err.message);
+      }
+    }
+
+    async function triggerApproveTask(taskId) {
+      const summary = prompt('Enter human signoff reason / approval summary:', 'Approved by system operator');
+      if (summary === null) return;
+      try {
+        const res = await api(`/api/tasks/${taskId}/approve`, {
+          method: 'POST',
+          body: JSON.stringify({ summary })
+        });
+        alert('Task checkpoint approved! Autonomous DAG execution will resume.');
+        await refreshData();
+      } catch (err) {
+        alert('Approval failed: ' + err.message);
+      }
+    }
+
+    function handleStreamChunk(payload) {
+      const term = document.getElementById('live-stream-terminal');
+      if (!term) return;
+      const line = document.createElement('div');
+      const time = new Date().toLocaleTimeString();
+      line.className = 'leading-relaxed text-slate-300';
+      line.innerHTML = `<span class="text-slate-500">[${time}] [${payload.provider || 'agent'}]</span> ${escapeHtml(payload.chunk || '')}`;
+      term.appendChild(line);
+      term.scrollTop = term.scrollHeight;
+    }
+
+    function clearLiveLogs() {
+      const term = document.getElementById('live-stream-terminal');
+      if (term) term.innerHTML = '<div class="text-slate-500">// Stream cleared.</div>';
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
     }
 
     async function triggerReviewEvaluate(taskId) {

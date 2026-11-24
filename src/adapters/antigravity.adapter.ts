@@ -19,6 +19,7 @@ import type {
   NormalizedEvent
 } from './adapter.interface.js';
 import { AcpTransport } from './acp-transport.js';
+import { eventBus } from '../core/event-bus.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -205,6 +206,12 @@ export class AntigravityAdapter implements IIDEAdapter {
       timestamp: Date.now(),
       type: 'TEXT',
       content: `Dispatched task [${task.taskId}] via ACP: ${task.prompt}`
+    });
+    eventBus.publish('agent.stream_chunk' as any, {
+      sessionId,
+      taskId: task.taskId,
+      provider: 'antigravity',
+      chunk: `[Antigravity ACP] Dispatching task ${task.taskId}: ${task.prompt}`
     });
 
     // If real Antigravity binary is available and not in mock mode, invoke real agentapi

@@ -240,6 +240,13 @@ export class WorkspaceManager {
   }
 
   /**
+   * Prune and release all expired workspace locks (Crash recovery & hygiene)
+   */
+  pruneExpiredLocks(): number {
+    return this.lockRepo.pruneExpired();
+  }
+
+  /**
    * Validates that modified files comply with the task's assigned file scope (Section 8)
    */
   validateFileScope(params: {

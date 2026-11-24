@@ -29,6 +29,7 @@ import { WorkspaceManager } from '../workspace/workspace-manager.js';
 import { GitManager } from '../git/git-manager.js';
 import { QualityVerificationEngine } from '../quality/verification-engine.js';
 import { MissionEngine } from '../missions/mission-engine.js';
+import { MissionRunner } from '../missions/mission-runner.js';
 import { ReviewEngine } from '../review/review-engine.js';
 import { AdapterRegistry, createDefaultAdapterRegistry } from '../adapters/registry.js';
 import { RBACManager, sessionManager, type Role, type UserSession } from '../security/auth.js';
@@ -69,6 +70,7 @@ export class PamcServer {
   public adapterRegistry: AdapterRegistry;
   public policyGuard: DatabasePolicyGuard;
   public missionEngine: MissionEngine;
+  public missionRunner: MissionRunner;
   public reviewEngine: ReviewEngine;
 
   constructor(private db: IDatabase, private config: ServerConfig = { port: 3000, host: '127.0.0.1' }) {
@@ -101,6 +103,22 @@ export class PamcServer {
       this.taskRepo,
       this.projectRepo,
       this.auditRepo
+    );
+    this.missionRunner = new MissionRunner(
+      this.missionRepo,
+      this.taskRepo,
+      this.projectRepo,
+      this.agentRepo,
+      this.qualityRepo,
+      this.auditRepo,
+      this.missionEngine,
+      this.dispatcher,
+      this.lifecycle,
+      this.workspaceManager,
+      this.qualityEngine,
+      this.reviewEngine,
+      this.adapterRegistry,
+      this.gitManager
     );
 
     // Create HTTP Server
@@ -381,6 +399,18 @@ export class PamcServer {
         const result = await this.missionEngine.planMission(missionId);
         return this.sendJson(req, res, 200, result);
       }
+      if (pathname.startsWith('/api/missions/') && pathname.endsWith('/run') && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:run')) return;
+        const missionId = pathname.replace('/api/missions/', '').replace('/run', '');
+        const body = await this.parseJsonBody(req).catch(() => ({}));
+        const result = await this.missionRunner.executeMission(missionId, body);
+        return this.sendJson(req, res, 200, result);
+      }
+      if (pathname === '/api/missions/rehydrate' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:run')) return;
+        const result = await this.missionRunner.rehydrate();
+        return this.sendJson(req, res, 200, result);
+      }
       if (pathname.startsWith('/api/missions/') && pathname.endsWith('/sync') && method === 'POST') {
         if (!this.checkPermission(req, res, 'mission:read')) return;
         const missionId = pathname.replace('/api/missions/', '').replace('/sync', '');
@@ -482,6 +512,15 @@ export class PamcServer {
         const success = this.taskRepo.renewLease(body.taskId, body.leaseToken, extensionMs);
         const task = this.taskRepo.findById(body.taskId);
         return this.sendJson(req, res, success ? 200 : 400, { success, expiresAt: task?.leaseExpiresAt });
+      }
+      if (pathname.startsWith('/api/tasks/') && pathname.endsWith('/approve') && method === 'POST') {
+        if (!this.checkPermission(req, res, 'task:approve')) return;
+        const taskId = pathname.replace('/api/tasks/', '').replace('/approve', '');
+        const body = await this.parseJsonBody(req).catch(() => ({}));
+        const session = (req as any).userSession as UserSession | undefined;
+        const approverId = session?.username || 'admin';
+        const result = await this.missionRunner.approveTaskCheckpoint(taskId, approverId, body.summary);
+        return this.sendJson(req, res, 200, result);
       }
       if (pathname.startsWith('/api/tasks/') && method === 'GET') {
         if (!this.checkPermission(req, res, 'task:read')) return;
@@ -656,6 +695,9 @@ export class PamcServer {
   async start(): Promise<void> {
     // Ensure administrator account is securely bootstrapped
     sessionManager.bootstrapAdmin();
+
+    // Rehydrate and recover in-flight tasks and expired leases on boot
+    await this.missionRunner.rehydrate().catch(() => {});
 
     return new Promise((resolve) => {
       this.httpServer.listen(this.config.port, this.config.host, () => {

@@ -31,6 +31,7 @@ describe('PAMC End-to-End API & Integration Suite', () => {
 
   let db: SQLiteDatabase;
   let server: PamcServer;
+  let testProjectId = '';
 
   before(async () => {
     // Ensure clean test directory
@@ -110,6 +111,7 @@ describe('PAMC End-to-End API & Integration Suite', () => {
     const createdProj = (await projRes.json()) as any;
     assert.ok(createdProj.id);
     assert.equal(createdProj.slug, 'e2e-test-proj');
+    testProjectId = createdProj.id;
 
     // 2. Register an agent
     const agentRes = await fetch(`${BASE_URL}/api/agents`, {
@@ -244,6 +246,41 @@ describe('PAMC End-to-End API & Integration Suite', () => {
 
     ws.close();
     assert.ok(messages.length >= 1);
+  });
+
+  test('Autonomous Mission Planning and Rehydrate API endpoints', async () => {
+    // 1. Create a mission via REST API
+    const missionRes = await fetch(`${BASE_URL}/api/missions`, {
+      method: 'POST',
+      headers: AUTH_HEADERS,
+      body: JSON.stringify({
+        projectId: testProjectId,
+        title: 'E2E Autonomous Verification Mission',
+        description: 'Verify mission decomposition and autonomous execution',
+        autoPlan: false
+      })
+    });
+    assert.equal(missionRes.status, 201);
+    const missionData = (await missionRes.json()) as any;
+    assert.ok(missionData.mission.id);
+
+    // 2. Query mission details via GET /api/missions/:id
+    const getRes = await fetch(`${BASE_URL}/api/missions/${missionData.mission.id}`, {
+      headers: AUTH_HEADERS
+    });
+    assert.equal(getRes.status, 200);
+    const getBody = (await getRes.json()) as any;
+    assert.equal(getBody.mission.title, 'E2E Autonomous Verification Mission');
+
+    // 3. Trigger rehydrate via REST API
+    const rehydrateRes = await fetch(`${BASE_URL}/api/missions/rehydrate`, {
+      method: 'POST',
+      headers: AUTH_HEADERS
+    });
+    assert.equal(rehydrateRes.status, 200);
+    const rehydrateData = (await rehydrateRes.json()) as any;
+    assert.ok(typeof rehydrateData.reclaimedTasks === 'number');
+    assert.ok(typeof rehydrateData.releasedLocks === 'number');
   });
 
   test('Database atomic backup, integrity verification, and restore (Q13, Section 10)', async () => {

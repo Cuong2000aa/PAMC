@@ -256,6 +256,14 @@ export class TaskRepository {
     if (updates.riskLevel !== undefined) { sql += ', risk_level = ?'; params.push(updates.riskLevel); }
     if (updates.filesAffected !== undefined) { sql += ', files_affected = ?'; params.push(JSON.stringify(updates.filesAffected)); }
     if (updates.scopePolicy !== undefined) { sql += ', scope_policy = ?'; params.push(updates.scopePolicy); }
+    if (updates.assignedAgentId !== undefined) { sql += ', assigned_agent_id = ?'; params.push(updates.assignedAgentId); }
+    if (updates.leaseToken !== undefined) { sql += ', lease_token = ?'; params.push(updates.leaseToken); }
+    if (updates.leaseExpiresAt !== undefined) { sql += ', lease_expires_at = ?'; params.push(updates.leaseExpiresAt); }
+    if (updates.resolutionSummary !== undefined) { sql += ', resolution_summary = ?'; params.push(updates.resolutionSummary); }
+    if (updates.gitBranch !== undefined) { sql += ', git_branch = ?'; params.push(updates.gitBranch); }
+    if (updates.workspacePath !== undefined) { sql += ', workspace_path = ?'; params.push(updates.workspacePath); }
+    if (updates.dependencies !== undefined) { sql += ', dependencies = ?'; params.push(JSON.stringify(updates.dependencies)); }
+    if (updates.acceptanceCriteria !== undefined) { sql += ', acceptance_criteria = ?'; params.push(JSON.stringify(updates.acceptanceCriteria)); }
     sql += ' WHERE id = ?;';
     params.push(taskId);
     const result = this.db.prepare(sql).run(...params);
@@ -285,7 +293,7 @@ export class TaskRepository {
           lease_token = NULL,
           lease_expires_at = NULL,
           updated_at = ?
-      WHERE status IN ('ASSIGNED', 'IN_PROGRESS')
+      WHERE status IN ('ASSIGNED', 'IN_PROGRESS', 'RUNNING', 'DISPATCHING')
         AND lease_expires_at IS NOT NULL
         AND lease_expires_at < ?;
     `).run(now, now);

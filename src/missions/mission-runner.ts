@@ -1,0 +1,645 @@
+/**
+ * PAMC Autonomous Mission Runner
+ * Coordinates autonomous DAG execution, workspace file lease mutual exclusion,
+ * agent dispatching, quality gate enforcement, independent code reviews,
+ * and delivery progression until mission completion.
+ */
+
+import type {
+  MissionRepository,
+  TaskRepository,
+  ProjectRepository,
+  AgentRepository,
+  AuditRepository,
+  QualityRepository
+} from '../db/repositories.js';
+import type {
+  Mission,
+  Task,
+  Project,
+  Agent,
+  TaskStatus
+} from '../core/types.js';
+import { MissionEngine } from './mission-engine.js';
+import { TaskDispatcher } from '../controlplane/dispatcher.js';
+import { TaskLifecycleManager } from '../controlplane/task-lifecycle.js';
+import { WorkspaceManager, type WorkspaceSnapshot, type WorkspaceDelta } from '../workspace/workspace-manager.js';
+import { QualityVerificationEngine, type VerificationReport } from '../quality/verification-engine.js';
+import { ReviewEngine, type ReviewAssessment } from '../review/review-engine.js';
+import { AdapterRegistry } from '../adapters/registry.js';
+import { GitManager } from '../git/git-manager.js';
+import { eventBus } from '../core/event-bus.js';
+
+export interface MissionRunOptions {
+  maxConcurrency?: number;
+  autoDeliver?: boolean;
+  preferredAgentId?: string;
+  requireHumanSignoffOnHighRisk?: boolean;
+  commands?: {
+    testCommand?: string;
+    lintCommand?: string;
+    buildCommand?: string;
+  };
+}
+
+export interface TaskExecutionSummary {
+  taskId: string;
+  taskTitle: string;
+  agentId: string;
+  status: TaskStatus;
+  durationMs: number;
+  filesModified: string[];
+  qualityPassed: boolean;
+  reviewVerdict: string;
+  error?: string;
+}
+
+export interface MissionRunResult {
+  missionId: string;
+  status: 'COMPLETED' | 'WAITING_APPROVAL' | 'FAILED' | 'PAUSED';
+  completedTasks: TaskExecutionSummary[];
+  failedTask?: TaskExecutionSummary;
+  pausedTaskId?: string;
+  deliveryUrl?: string;
+  prNumber?: number | null;
+  message: string;
+}
+
+export class MissionRunner {
+  private activeRuns = new Map<string, boolean>(); // missionId -> isRunning
+
+  constructor(
+    private missionRepo: MissionRepository,
+    private taskRepo: TaskRepository,
+    private projectRepo: ProjectRepository,
+    private agentRepo: AgentRepository,
+    private qualityRepo: QualityRepository,
+    private auditRepo: AuditRepository,
+    private missionEngine: MissionEngine,
+    private dispatcher: TaskDispatcher,
+    private lifecycle: TaskLifecycleManager,
+    private workspaceManager: WorkspaceManager,
+    private qualityEngine: QualityVerificationEngine,
+    private reviewEngine: ReviewEngine,
+    private adapterRegistry: AdapterRegistry,
+    private gitManager: GitManager = new GitManager()
+  ) {}
+
+  /**
+   * Execute an engineering mission DAG autonomously to completion or human checkpoint
+   */
+  async executeMission(
+    missionId: string,
+    options: MissionRunOptions = {}
+  ): Promise<MissionRunResult> {
+    const mission = this.missionRepo.findById(missionId);
+    if (!mission) {
+      throw new Error(`Mission ${missionId} not found`);
+    }
+
+    const project = this.projectRepo.findById(mission.projectId);
+    if (!project) {
+      throw new Error(`Project ${mission.projectId} not found`);
+    }
+
+    if (this.activeRuns.get(missionId)) {
+      return {
+        missionId,
+        status: 'PAUSED',
+        completedTasks: [],
+        message: `Mission ${missionId} is already running an active execution loop.`
+      };
+    }
+
+    this.activeRuns.set(missionId, true);
+    const completedTasks: TaskExecutionSummary[] = [];
+
+    this.auditRepo.log(
+      'system',
+      'SYSTEM',
+      'START_MISSION_EXECUTION',
+      'missions',
+      missionId,
+      { options }
+    );
+
+    eventBus.publish('mission.execution_started' as any, {
+      missionId,
+      timestamp: Date.now()
+    });
+
+    try {
+      // Main autonomous DAG traversal loop
+      while (this.activeRuns.get(missionId)) {
+        // 1. Synchronize DAG dependency states
+        this.missionEngine.syncMissionStatus(missionId);
+        const currentMission = this.missionRepo.findById(missionId)!;
+
+        // Check terminal or paused conditions
+        if (currentMission.status === 'COMPLETED') {
+          return {
+            missionId,
+            status: 'COMPLETED',
+            completedTasks,
+            deliveryUrl: currentMission.deliveryUrl || undefined,
+            prNumber: currentMission.prNumber,
+            message: 'All tasks in mission DAG completed and verified successfully.'
+          };
+        }
+
+        if (currentMission.status === 'WAITING_APPROVAL') {
+          const pausedTask = this.taskRepo.listByMission(missionId).find((t) => t.status === 'WAITING_FOR_HUMAN');
+          return {
+            missionId,
+            status: 'WAITING_APPROVAL',
+            completedTasks,
+            pausedTaskId: pausedTask?.id,
+            message: `Mission paused at task "${pausedTask?.title || 'Unknown'}" awaiting human signoff.`
+          };
+        }
+
+        if (currentMission.status === 'FAILED') {
+          const failedTask = this.taskRepo.listByMission(missionId).find((t) => t.status === 'FAILED' || t.status === 'REJECTED');
+          return {
+            missionId,
+            status: 'FAILED',
+            completedTasks,
+            failedTask: failedTask
+              ? {
+                  taskId: failedTask.id,
+                  taskTitle: failedTask.title,
+                  agentId: failedTask.assignedAgentId || 'UNKNOWN',
+                  status: failedTask.status,
+                  durationMs: 0,
+                  filesModified: [],
+                  qualityPassed: false,
+                  reviewVerdict: 'REJECTED',
+                  error: 'Task failed during execution or review.'
+                }
+              : undefined,
+            message: `Mission failed at task "${failedTask?.title || 'Unknown'}".`
+          };
+        }
+
+        // 2. Fetch tasks ready for execution
+        const allTasks = this.taskRepo.listByMission(missionId);
+        const readyTasks = allTasks.filter((t) => t.status === 'READY');
+
+        if (readyTasks.length === 0) {
+          // If no tasks are READY, check if any are RUNNING or if all are DONE
+          const runningTasks = allTasks.filter((t) => t.status === 'RUNNING');
+          const allFinished = allTasks.every((t) => t.status === 'DONE' || t.status === 'DELIVERED');
+
+          if (allFinished) {
+            // Trigger mission delivery
+            return await this.finalizeDelivery(mission, project, completedTasks, options);
+          }
+
+          if (runningTasks.length > 0) {
+            // Wait for in-flight tasks
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            continue;
+          }
+
+          // Neither ready nor running, but not all finished: check blocked/deadlock
+          const plannedTasks = allTasks.filter((t) => t.status === 'PLANNED' || t.status === 'DRAFT');
+          if (plannedTasks.length > 0) {
+            throw new Error(
+              `DAG deadlock detected: ${plannedTasks.length} tasks remain unstarted, but no tasks are ready. Check task dependencies.`
+            );
+          }
+
+          break;
+        }
+
+        // 3. Process the next ready task
+        const task = readyTasks[0];
+        const taskResult = await this.executeSingleTask(task, project, options);
+
+        if (taskResult.status === 'DONE' || taskResult.status === 'VERIFIED') {
+          completedTasks.push(taskResult);
+        } else if (taskResult.status === 'WAITING_FOR_HUMAN') {
+          return {
+            missionId,
+            status: 'WAITING_APPROVAL',
+            completedTasks,
+            pausedTaskId: task.id,
+            message: `Task "${task.title}" requires human signoff. Execution paused.`
+          };
+        } else {
+          // Task failed
+          return {
+            missionId,
+            status: 'FAILED',
+            completedTasks,
+            failedTask: taskResult,
+            message: `Task "${task.title}" failed: ${taskResult.error || 'Execution failure'}`
+          };
+        }
+      }
+
+      return {
+        missionId,
+        status: 'PAUSED',
+        completedTasks,
+        message: 'Mission execution loop stopped.'
+      };
+    } finally {
+      this.activeRuns.delete(missionId);
+    }
+  }
+
+  /**
+   * Execute a single task end-to-end within the mission workflow
+   */
+  private async executeSingleTask(
+    task: Task,
+    project: Project,
+    options: MissionRunOptions
+  ): Promise<TaskExecutionSummary> {
+    const startTime = Date.now();
+    const repoPath = project.repoPath;
+    let agent: Agent | null = null;
+    let preSnapshot: WorkspaceSnapshot | null = null;
+    let filesModified: string[] = [];
+    const filesToLock = task.filesAffected && task.filesAffected.length > 0
+      ? task.filesAffected
+      : ['src']; // Default lock boundary
+
+    try {
+      // 1. Select eligible agent
+      agent = this.resolveAgent(task, options.preferredAgentId);
+      if (!agent) {
+        throw new Error(`No eligible agent found for role "${task.requiredRole}" and specialization "${task.requiredSpecialization}"`);
+      }
+
+      // 2. Acquire workspace file locks (Decision Q7)
+      for (const filePath of filesToLock) {
+        this.workspaceManager.acquireLock(filePath, agent.id, task.id, project.id, 300_000);
+      }
+
+      // 3. Dispatch & lease task
+      const dispatchResult = this.dispatcher.pushTask(task.id, agent.id, 300_000);
+      if (!dispatchResult.success) {
+        throw new Error(`Failed to dispatch task ${task.id}: ${dispatchResult.error}`);
+      }
+
+      // 4. Capture pre-execution workspace snapshot (Attribution tracking)
+      preSnapshot = await this.workspaceManager.takeSnapshot(repoPath);
+
+      // 5. Transition to RUNNING
+      this.lifecycle.transitionTask(task.id, 'RUNNING', project, {
+        actorId: agent.id,
+        actorType: 'AGENT',
+        leaseToken: dispatchResult.leaseToken
+      });
+
+      // 6. Execute task on agent adapter
+      const adapter = this.adapterRegistry.getByProvider(agent.provider);
+      if (!adapter) {
+        throw new Error(`Adapter for provider "${agent.provider}" is not registered`);
+      }
+
+      const session = await adapter.createSession(agent.id, repoPath);
+
+      const handle = await adapter.sendTask(session.sessionId, {
+        taskId: task.id,
+        title: task.title,
+        prompt: task.description,
+        workspacePath: repoPath,
+        filesAllowed: task.filesAffected
+      });
+
+      // Await task execution completion or check status
+      if (handle.status === 'FAILED') {
+        throw new Error('Agent execution handle reported task failure');
+      }
+
+      // 7. Capture post-execution workspace snapshot and compute delta
+      const postSnapshot = await this.workspaceManager.takeSnapshot(repoPath);
+      const delta: WorkspaceDelta = this.workspaceManager.computeDelta(preSnapshot, postSnapshot);
+      filesModified = [...delta.created, ...delta.modified];
+
+      // 8. Enforce file scope policy (Decision Q9)
+      if (task.scopePolicy === 'STRICT_ALLOWLIST' && task.filesAffected.length > 0) {
+        const unauthorizedFiles = filesModified.filter((file) =>
+          !task.filesAffected.some((allowed) => file === allowed || file.startsWith(allowed))
+        );
+        if (unauthorizedFiles.length > 0) {
+          throw new Error(
+            `Strict scope violation: Agent modified files outside authorized scope: ${unauthorizedFiles.join(', ')}`
+          );
+        }
+      }
+
+      // 9. Transition to VERIFYING & Execute Quality Verification (Decision Q3, Q10)
+      this.lifecycle.transitionTask(task.id, 'VERIFYING', project, {
+        actorId: agent.id,
+        actorType: 'AGENT'
+      });
+
+      const verificationReport = await this.qualityEngine.verifyTask({
+        task,
+        project,
+        commitSha: 'HEAD',
+        commands: options.commands
+      });
+
+      if (verificationReport.overallStatus !== 'PASS') {
+        throw new Error(`Quality verification failed: ${verificationReport.reasons.join('; ')}`);
+      }
+
+      // 10. Transition to REVIEWING & Evaluate Independent Review (Section 10)
+      this.lifecycle.transitionTask(task.id, 'REVIEWING', project, {
+        actorId: 'system',
+        actorType: 'SYSTEM'
+      });
+
+      const reviewAssessment: ReviewAssessment = await this.reviewEngine.evaluateTaskReview({
+        task,
+        project,
+        verificationReport,
+        modifiedFiles: filesModified,
+        diffContent: ''
+      });
+
+      // 11. Handle Review Verdict
+      if (reviewAssessment.verdict === 'WAITING_FOR_HUMAN') {
+        this.lifecycle.transitionTask(task.id, 'WAITING_FOR_HUMAN', project, {
+          actorId: 'system',
+          actorType: 'SYSTEM',
+          resolutionSummary: `Review paused: ${reviewAssessment.reasons.join('; ')}`
+        });
+
+        // Release workspace locks while waiting for human
+        this.workspaceManager.releaseAllForTask(task.id);
+        this.agentRepo.updateStatus(agent.id, 'IDLE', null);
+
+        return {
+          taskId: task.id,
+          taskTitle: task.title,
+          agentId: agent.id,
+          status: 'WAITING_FOR_HUMAN',
+          durationMs: Date.now() - startTime,
+          filesModified,
+          qualityPassed: true,
+          reviewVerdict: 'WAITING_FOR_HUMAN'
+        };
+      }
+
+      if (reviewAssessment.verdict === 'REJECTED') {
+        throw new Error(`Independent review rejected task: ${reviewAssessment.reasons.join('; ')}`);
+      }
+
+      // 12. Complete Task (APPROVED -> DONE)
+      this.lifecycle.transitionTask(task.id, 'APPROVED', project, {
+        actorId: 'system',
+        actorType: 'SYSTEM'
+      });
+
+      this.lifecycle.transitionTask(task.id, 'DONE', project, {
+        actorId: 'system',
+        actorType: 'SYSTEM',
+        resolutionSummary: 'Task executed, quality verified, and code review approved.'
+      });
+
+      // 13. Clean up locks and agent status
+      this.workspaceManager.releaseAllForTask(task.id);
+      this.agentRepo.updateStatus(agent.id, 'IDLE', null);
+
+      return {
+        taskId: task.id,
+        taskTitle: task.title,
+        agentId: agent.id,
+        status: 'DONE',
+        durationMs: Date.now() - startTime,
+        filesModified,
+        qualityPassed: true,
+        reviewVerdict: 'APPROVED'
+      };
+    } catch (err: any) {
+      // Handle task failure safely
+      this.workspaceManager.releaseAllForTask(task.id);
+      if (agent) {
+        this.agentRepo.updateStatus(agent.id, 'IDLE', null);
+      }
+
+      try {
+        const current = this.taskRepo.findById(task.id);
+        if (current && current.status !== 'FAILED') {
+          this.taskRepo.updateStatus(task.id, 'FAILED', err.message);
+        }
+      } catch {}
+
+      return {
+        taskId: task.id,
+        taskTitle: task.title,
+        agentId: agent?.id || 'UNKNOWN',
+        status: 'FAILED',
+        durationMs: Date.now() - startTime,
+        filesModified,
+        qualityPassed: false,
+        reviewVerdict: 'REJECTED',
+        error: err.message
+      };
+    }
+  }
+
+  /**
+   * Finalize mission delivery: Git branch commit and Pull Request URL
+   */
+  private async finalizeDelivery(
+    mission: Mission,
+    project: Project,
+    completedTasks: TaskExecutionSummary[],
+    options: MissionRunOptions
+  ): Promise<MissionRunResult> {
+    let deliveryUrl = `https://github.com/local/${project.name}/compare/${mission.gitBranch}`;
+    let prNumber: number | null = null;
+
+    if (options.autoDeliver !== false) {
+      try {
+        // Assert clean git status or commit changes
+        const status = await this.gitManager.getStatus(project.repoPath);
+        if (!status.isClean) {
+          await this.gitManager.createCommit(
+            project.repoPath,
+            `feat(mission): complete ${mission.title}\n\nAutomated delivery by PAMC Mission Control.`
+          );
+        }
+
+        // Try creating GitHub PR via gh CLI if remote exists
+        const prResult = await this.gitManager.createPullRequest({
+          repoPath: project.repoPath,
+          title: `[PAMC] ${mission.title}`,
+          body: `## Mission Summary\n${mission.description}\n\n### Completed Tasks\n${completedTasks.map((t) => `- [x] ${t.taskTitle} (${t.status})`).join('\n')}`,
+          base: 'main',
+          head: mission.gitBranch || 'main'
+        });
+
+        if (prResult.success && prResult.prUrl) {
+          deliveryUrl = prResult.prUrl;
+          prNumber = prResult.prNumber || null;
+        }
+      } catch (err: any) {
+        // Log delivery notice but preserve completed mission status
+        this.auditRepo.log(
+          'system',
+          'SYSTEM',
+          'GIT_DELIVERY_NOTICE',
+          'missions',
+          mission.id,
+          { notice: err.message }
+        );
+      }
+    }
+
+    const deliveredMission = this.missionEngine.deliverMission({
+      missionId: mission.id,
+      deliveryUrl,
+      prNumber: prNumber || undefined
+    });
+
+    return {
+      missionId: mission.id,
+      status: 'COMPLETED',
+      completedTasks,
+      deliveryUrl,
+      prNumber,
+      message: `Mission "${mission.title}" successfully completed and delivered.`
+    };
+  }
+
+  /**
+   * Human Signoff: Approve a task currently waiting at a human checkpoint
+   */
+  async approveTaskCheckpoint(
+    taskId: string,
+    approverId: string,
+    summary?: string
+  ): Promise<{ task: Task; missionResumed: boolean }> {
+    const task = this.taskRepo.findById(taskId);
+    if (!task) {
+      throw new Error(`Task ${taskId} not found`);
+    }
+
+    if (task.status !== 'WAITING_FOR_HUMAN') {
+      throw new Error(`Task ${taskId} is not in WAITING_FOR_HUMAN status (current status: ${task.status})`);
+    }
+
+    const project = this.projectRepo.findById(task.projectId);
+    if (!project) {
+      throw new Error(`Project ${task.projectId} not found`);
+    }
+
+    // Advance through completion states with humanApproved flag
+    this.lifecycle.transitionTask(task.id, 'APPROVED', project, {
+      actorId: approverId,
+      actorType: 'USER',
+      humanApproved: true,
+      resolutionSummary: summary || `Human signoff approved by ${approverId}`
+    });
+
+    const completedTask = this.lifecycle.transitionTask(task.id, 'DONE', project, {
+      actorId: approverId,
+      actorType: 'USER',
+      humanApproved: true,
+      resolutionSummary: summary || `Human signoff approved by ${approverId}`
+    });
+
+    // Release any lingering locks
+    this.workspaceManager.releaseAllForTask(taskId);
+
+    this.auditRepo.log(
+      approverId,
+      'USER',
+      'APPROVE_HUMAN_CHECKPOINT',
+      'tasks',
+      taskId,
+      { summary }
+    );
+
+    eventBus.publish('human.approved' as any, {
+      taskId,
+      approverId,
+      timestamp: Date.now()
+    });
+
+    // Automatically resume mission execution if associated with a mission
+    let missionResumed = false;
+    if (task.missionId) {
+      this.missionEngine.syncMissionStatus(task.missionId);
+      // Asynchronously trigger continuation
+      setImmediate(() => {
+        this.executeMission(task.missionId!).catch(() => {});
+      });
+      missionResumed = true;
+    }
+
+    return { task: completedTask, missionResumed };
+  }
+
+  /**
+   * Crash Recovery & In-Flight Rehydration (Section 6.3)
+   * Recovers tasks abandoned or orphaned due to process termination
+   */
+  async rehydrate(): Promise<{ reclaimedTasks: number; releasedLocks: number; resumedMissions: string[] }> {
+    // 1. Reclaim expired task leases
+    const reclaimedTasks = this.dispatcher.reapExpiredLeases();
+
+    // 2. Clean up expired workspace locks
+    const releasedLocks = this.workspaceManager.pruneExpiredLocks();
+
+    // 3. Scan for RUNNING missions that have ready tasks
+    const runningMissions = this.missionRepo.list({ status: 'RUNNING' });
+    const resumedMissions: string[] = [];
+
+    for (const m of runningMissions) {
+      this.missionEngine.syncMissionStatus(m.id);
+      const readyTasks = this.taskRepo.listByMission(m.id).filter((t) => t.status === 'READY');
+      if (readyTasks.length > 0) {
+        resumedMissions.push(m.id);
+        setImmediate(() => {
+          this.executeMission(m.id).catch(() => {});
+        });
+      }
+    }
+
+    return { reclaimedTasks, releasedLocks, resumedMissions };
+  }
+
+  /**
+   * Resolve an available agent matching task requirements
+   */
+  private resolveAgent(task: Task, preferredAgentId?: string): Agent | null {
+    if (preferredAgentId) {
+      const preferred = this.agentRepo.findById(preferredAgentId);
+      if (preferred && preferred.status !== 'OFFLINE' && preferred.status !== 'ERROR') {
+        return preferred;
+      }
+    }
+
+    const agents = this.agentRepo.list();
+    // 1. Try matching role, specialization, and IDLE status
+    const idleMatch = agents.find(
+      (a) =>
+        a.status === 'IDLE' &&
+        a.role === task.requiredRole &&
+        a.specializations.includes(task.requiredSpecialization)
+    );
+    if (idleMatch) return idleMatch;
+
+    // 2. Try matching role and specialization
+    const roleMatch = agents.find(
+      (a) =>
+        a.status !== 'OFFLINE' &&
+        a.status !== 'ERROR' &&
+        a.role === task.requiredRole &&
+        a.specializations.includes(task.requiredSpecialization)
+    );
+    if (roleMatch) return roleMatch;
+
+    // 3. Fallback: Any available agent
+    return agents.find((a) => a.status === 'IDLE') || agents[0] || null;
+  }
+}
