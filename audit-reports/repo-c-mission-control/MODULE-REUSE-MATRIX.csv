@@ -1,0 +1,10 @@
+Module Name,Upstream Path,Reusability (Direct/Modify/Replace),PAMC Decision Mapping,Effort (Hours),Justification
+RBAC & Auth Engine,src/lib/auth.ts,Direct,Q2,15,Solid session cookie and role-based access control implementation.
+Task Board & Panel UI,src/components/panels,Modify,Q17,45,Extensive collection of Next.js 16 / React 19 UI panels and widgets.
+Secret Scanner,src/lib/secret-scanner.ts,Direct,Q15,10,Effective regex-based scanner for detecting leaked API keys in agent streams.
+Real-Time Event Bus,src/lib/event-bus.ts,Direct,Q17,10,Simple in-memory and WebSocket/SSE event broadcaster.
+Claude Session Reader,src/lib/claude-sessions.ts,Modify,Q4,15,Extracts session history from local Claude projects directory.
+Task Dispatch Engine,src/lib/task-dispatch.ts,Replace,Q4 Q5,90,Must be replaced to remove OpenClaw dependency and drive Cursor/Antigravity.
+Aegis Quality Reviewer,src/lib/task-dispatch.ts,Replace,Q3 Q10,70,Must be replaced with a real test runner and diff inspection harness.
+Database Layer,src/lib/db.ts,Replace,Q13 Q14,60,Replace raw better-sqlite3 calls with dual SQLite/PostgreSQL dialect abstraction.
+Workspace & Git Layer,None,Replace,Q7 Q8 Q9,120,Entire git worktree ownership locking and PR push engine must be written from scratch.

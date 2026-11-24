@@ -1,0 +1,5 @@
+Risk ID,Category,Risk Description,Severity,Likelihood,Mitigation Strategy,PAMC Impact
+R-A01,Legal,AGPL-3.0 Section 13 network copyleft requires source disclosure on team network deployment.,Critical,High,Seek formal legal opinion or relicense PAMC extensions as AGPLv3.,Directly conflicts with Decision Q18 (Private Source).
+R-A02,Maintainability,Monorepo scale (>33000 files) makes private fork maintenance and upstream merging costly.,High,High,Strip unused enterprise directories (k8s docker remote) into a slim fork.,Substantial recurring maintenance overhead.
+R-A03,Complexity,Go backend combined with Next.js frontend requires dual-language expertise.,Medium,Medium,Maintain clear REST/WebSocket API boundaries between Go and TypeScript.,Slightly higher development barrier.
+R-A04,Build Dependencies,Requires Go 1.26 Node 22+ and Rust toolchain for full monorepo build.,Low,Low,Use precompiled Go backend and static Next.js assets.,Build environment complexity.

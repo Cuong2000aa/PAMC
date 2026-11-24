@@ -1,0 +1,5 @@
+Risk ID,Category,Risk Description,Severity,Likelihood,Mitigation Strategy,PAMC Impact
+R-C01,Capabilities,Complete absence of Git worktree and workspace management requires writing entire VCS layer.,Critical,High,Port Git worktree and locking logic from an external engine.,Huge engineering effort required.
+R-C02,Capabilities,Zero native IDE integration for Cursor or Antigravity requires writing adapters from scratch.,Critical,High,Implement ACP client and Cursor MCP connectors independently.,Violates core PAMC requirement out of the box.
+R-C03,Quality,Aegis quality review is prompt-only text matching without test or diff verification.,Critical,High,Implement an automated test runner and commit diff verifier.,Fails accuracy-first mandate unless rewritten.
+R-C04,Dependency,Tightly coupled to OpenClaw gateway CLI for task dispatch and agent invocation.,High,High,Decouple task dispatch into an abstract agent executor interface.,Requires architectural refactoring.

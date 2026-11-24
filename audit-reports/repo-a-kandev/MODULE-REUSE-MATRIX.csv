@@ -1,0 +1,13 @@
+Module Name,Upstream Path,Reusability (Direct/Modify/Replace),PAMC Decision Mapping,Effort (Hours),Justification
+Orchestrator & Queue,apps/backend/internal/orchestrator,Modify,Q5 Q8,80,Highly mature task queue and session state; needs PAMC task prioritization.
+Editor Discovery & Launcher,apps/backend/internal/editors,Direct,Q4,20,Full native detection of Cursor VS Code and JetBrains IDEs.
+Agent Settings & ACP/MCP,apps/backend/internal/agent,Direct,Q4 Q6,40,Native Antigravity and Cursor MCP integration ready to use.
+Worktree & Concurrency Engine,apps/backend/internal/worktree,Direct,Q7 Q8,30,Comprehensive git worktree manager and cleanup routines.
+Ownership Lock,apps/backend/internal/backendapp/ownershiplock,Direct,Q7,15,Provides granular file locking for shared workspaces.
+Dual Database Engine,apps/backend/internal/db,Direct,Q13 Q14,35,Complete SQLite and PostgreSQL dialect abstraction with migrations.
+GitHub & GitLab PR Engine,apps/backend/internal/github,Direct,Q9,25,Automated branch creation commit push and PR/MR opening.
+Code Review & Diff Hashing,apps/backend/internal/review,Direct,Q10 Q11,30,Line-anchored diff hashing and multi-agent review runner.
+Workflow Engine,apps/backend/internal/workflow,Direct,Q11,20,YAML-driven multi-step pipelines with automated triggers.
+Secrets Manager,apps/backend/internal/secrets,Direct,Q15,15,Hybrid secret manager for environment files and macOS keychain.
+Desktop Tauri Shell,apps/desktop/src-tauri,Replace,Q16 Q17,60,Replace Tauri with pure local web server distribution.
+Web UI Monorepo,apps/web,Modify,Q17,120,Streamline enterprise features into PAMC mission control views.

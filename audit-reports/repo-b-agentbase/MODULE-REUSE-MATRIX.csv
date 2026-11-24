@@ -1,0 +1,9 @@
+Module Name,Upstream Path,Reusability (Direct/Modify/Replace),PAMC Decision Mapping,Effort (Hours),Justification
+Visual Flow Canvas,apps/desktop/src/renderer/features/canvas,Modify,Q17,40,High-quality React Flow canvas for visualizing agent executions.
+Claude Code SDK Bridge,apps/desktop/src/main/services/coding-agent,Modify,Q4,30,Solid integration with Anthropic Agent SDK; needs decoupling from Electron.
+Keychain API Key Repo,apps/desktop/src/main/services/llm/dependencies,Direct,Q15,10,Well-tested macOS Keychain integration via keytar.
+Worktree Manager,apps/desktop/src/main/worktree,Modify,Q8,25,Clean worktree provisioning logic; needs shared workspace lock integration.
+Chat History Parsers,packages/shared/src/parsers,Direct,Q4,15,Useful parsers for JSONL session logs and content blocks.
+Electron Shell & Main,apps/desktop/src/main,Replace,Q17,100,Must be replaced with a headless Node.js/Go web server for browser access.
+Database Layer,apps/desktop/src/main/database,Replace,Q13 Q14,50,Replace raw sqlite3 driver with dual SQLite/Postgres ORM or dialect layer.
+Adapter Factory,apps/desktop/src/renderer/.../AdapterFactory.ts,Replace,Q4,80,Must be completely rewritten to support Cursor Antigravity and ACP.
