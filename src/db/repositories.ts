@@ -5,6 +5,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { IDatabase } from './database.js';
+import type { Role, User } from '../security/auth.js';
 import type {
   Project,
   Mission,
@@ -835,3 +836,64 @@ export class MissionRepository {
     };
   }
 }
+
+export class UserRepository {
+  constructor(private db: IDatabase) {}
+
+  create(user: { id?: string; username: string; displayName: string; role: Role; passwordHash: string }): User {
+    const id = user.id || `user-${randomUUID()}`;
+    const now = Date.now();
+    this.db.prepare(`
+      INSERT INTO users (id, username, display_name, role, password_hash, created_at)
+      VALUES (?, ?, ?, ?, ?, ?);
+    `).run(id, user.username, user.displayName, user.role, user.passwordHash, now);
+
+    return {
+      id,
+      username: user.username,
+      displayName: user.displayName,
+      role: user.role,
+      passwordHash: user.passwordHash,
+      createdAt: now
+    };
+  }
+
+  findByUsername(username: string): User | null {
+    const row = this.db.prepare('SELECT * FROM users WHERE username = ?;').get(username);
+    if (!row) return null;
+    return this.mapRow(row as Record<string, unknown>);
+  }
+
+  findById(id: string): User | null {
+    const row = this.db.prepare('SELECT * FROM users WHERE id = ?;').get(id);
+    if (!row) return null;
+    return this.mapRow(row as Record<string, unknown>);
+  }
+
+  list(): User[] {
+    const rows = this.db.prepare('SELECT * FROM users ORDER BY created_at ASC;').all();
+    return rows.map((r: any) => this.mapRow(r as Record<string, unknown>));
+  }
+
+  updatePassword(username: string, newPasswordHash: string): boolean {
+    const result = this.db.prepare('UPDATE users SET password_hash = ? WHERE username = ?;').run(newPasswordHash, username);
+    return result.changes > 0;
+  }
+
+  delete(username: string): boolean {
+    const result = this.db.prepare('DELETE FROM users WHERE username = ?;').run(username);
+    return result.changes > 0;
+  }
+
+  private mapRow(row: Record<string, unknown>): User {
+    return {
+      id: String(row.id),
+      username: String(row.username),
+      displayName: String(row.display_name),
+      role: String(row.role) as Role,
+      passwordHash: String(row.password_hash),
+      createdAt: Number(row.created_at)
+    };
+  }
+}
+

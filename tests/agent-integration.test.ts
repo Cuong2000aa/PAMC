@@ -121,4 +121,53 @@ describe('PAMC Real Agent Integration & ACP Transport Suite', () => {
 
     await adapter.dispose();
   });
+
+  test('Host Truthfulness: Cursor reports unauthenticated and blocks dispatch when not logged in', async () => {
+    // Test live adapter against host environment without mock flag
+    const liveCursor = new CursorAdapter({ useMockTransport: false });
+    const authStatus = await liveCursor.checkAuthStatus();
+    assert.equal(authStatus.authenticated, false);
+    assert.ok(authStatus.reason?.includes('Cursor agent is not authenticated'));
+
+    const session = await liveCursor.createSession('agent-cursor-live', process.cwd());
+    assert.equal(session.status, 'WAITING_FOR_PERMISSION');
+
+    await assert.rejects(
+      async () => {
+        await liveCursor.sendTask(session.sessionId, {
+          taskId: 'task-live-blocked',
+          title: 'Blocked Task',
+          prompt: 'Should fail with blocked error',
+          workspacePath: process.cwd()
+        });
+      },
+      /BLOCKED: Cursor agent is not authenticated/
+    );
+
+    await liveCursor.dispose();
+  });
+
+  test('Host Truthfulness: Claude Code adapter truthfully reports UNSUPPORTED when binary is missing', async () => {
+    const liveClaude = new ClaudeCodeAdapter({ useMockTransport: false });
+    const conn = await liveClaude.connect();
+    assert.equal(conn.connected, false);
+    assert.ok(conn.error?.includes('Claude Code CLI binary is not installed in PATH'));
+
+    const session = await liveClaude.createSession('agent-claude-live', process.cwd());
+    assert.equal(session.status, 'DISCONNECTED');
+
+    await assert.rejects(
+      async () => {
+        await liveClaude.sendTask(session.sessionId, {
+          taskId: 'task-claude-blocked',
+          title: 'Blocked Claude Task',
+          prompt: 'Should fail because binary is missing',
+          workspacePath: process.cwd()
+        });
+      },
+      /Claude session .* is not active/
+    );
+
+    await liveClaude.dispose();
+  });
 });

@@ -19,7 +19,8 @@ import {
   QualityRepository,
   WorkflowRepository,
   AuditRepository,
-  MissionRepository
+  MissionRepository,
+  UserRepository
 } from '../db/repositories.js';
 import { TaskDispatcher } from '../controlplane/dispatcher.js';
 import { TaskLifecycleManager } from '../controlplane/task-lifecycle.js';
@@ -56,6 +57,7 @@ export class PamcServer {
   public workflowRepo: WorkflowRepository;
   public auditRepo: AuditRepository;
   public missionRepo: MissionRepository;
+  public userRepo: UserRepository;
 
   // Services
   public dispatcher: TaskDispatcher;
@@ -79,6 +81,10 @@ export class PamcServer {
     this.workflowRepo = new WorkflowRepository(db);
     this.auditRepo = new AuditRepository(db);
     this.missionRepo = new MissionRepository(db);
+    this.userRepo = new UserRepository(db as any);
+
+    // Wire user store into session manager
+    sessionManager.setUserStore(this.userRepo);
 
     // Initialize domain services
     this.dispatcher = new TaskDispatcher(this.taskRepo, this.agentRepo);
@@ -110,50 +116,52 @@ export class PamcServer {
 
   private setupWebSockets(): void {
     this.wss.on('connection', (ws, req) => {
-      const parsed = url.parse(req.url || '/', true);
-      const token = (parsed.query.token as string) || '';
-      const session = sessionManager.validateToken(token);
-
-      if (!session) {
-        // If unauthenticated on handshake, allow a 5-second grace period for the client to send AUTH frame
-        const authTimer = setTimeout(() => {
-          ws.close(4001, 'Unauthorized: Missing or invalid token');
-        }, 5000);
-
-        ws.on('message', (raw) => {
+      // Disallow URL query parameter token (Finding F-02 security hardening)
+      // Require explicit AUTH frame message within 3 seconds grace period.
+      let authenticated = false;
+      const authTimer = setTimeout(() => {
+        if (!authenticated) {
           try {
-            const data = JSON.parse(raw.toString());
-            if (data.type === 'AUTH') {
-              const authSession = sessionManager.validateToken(data.token);
-              if (authSession) {
-                clearTimeout(authTimer);
-                (ws as any).session = authSession;
-                this.connectedSockets.add(ws);
-                ws.send(JSON.stringify({
-                  type: 'CONNECTED',
-                  authenticated: true,
-                  role: authSession.role,
-                  timestamp: Date.now()
-                }));
-              } else {
-                ws.close(4001, 'Unauthorized: Invalid token');
-              }
-            }
+            ws.close(4001, 'Unauthorized: Missing or invalid token');
           } catch {}
-        });
-        return;
-      }
+        }
+      }, 3000);
 
-      (ws as any).session = session;
-      this.connectedSockets.add(ws);
-      ws.send(JSON.stringify({
-        type: 'CONNECTED',
-        authenticated: true,
-        role: session.role,
-        timestamp: Date.now()
-      }));
+      ws.on('message', (raw) => {
+        try {
+          const data = JSON.parse(raw.toString());
+          if (data.type === 'AUTH') {
+            const token = typeof data.token === 'string' ? data.token.trim() : '';
+            const authSession = sessionManager.validateToken(token);
+            if (authSession) {
+              authenticated = true;
+              clearTimeout(authTimer);
+              (ws as any).session = authSession;
+              this.connectedSockets.add(ws);
+              ws.send(JSON.stringify({
+                type: 'CONNECTED',
+                authenticated: true,
+                role: authSession.role,
+                timestamp: Date.now()
+              }));
+            } else {
+              clearTimeout(authTimer);
+              ws.close(4001, 'Unauthorized: Invalid token');
+            }
+          }
+        } catch {
+          clearTimeout(authTimer);
+          ws.close(4001, 'Unauthorized: Invalid message format');
+        }
+      });
 
       ws.on('close', () => {
+        clearTimeout(authTimer);
+        this.connectedSockets.delete(ws);
+      });
+
+      ws.on('error', () => {
+        clearTimeout(authTimer);
         this.connectedSockets.delete(ws);
       });
     });
@@ -229,11 +237,6 @@ export class PamcServer {
     const tokenHeader = req.headers['x-pamc-token'];
     if (typeof tokenHeader === 'string') {
       return sessionManager.validateToken(tokenHeader.trim());
-    }
-    // 3. Query param ?token=<token>
-    const parsed = url.parse(req.url || '/', true);
-    if (parsed.query.token && typeof parsed.query.token === 'string') {
-      return sessionManager.validateToken(parsed.query.token);
     }
     return null;
   }
@@ -651,6 +654,9 @@ export class PamcServer {
   }
 
   async start(): Promise<void> {
+    // Ensure administrator account is securely bootstrapped
+    sessionManager.bootstrapAdmin();
+
     return new Promise((resolve) => {
       this.httpServer.listen(this.config.port, this.config.host, () => {
         resolve();

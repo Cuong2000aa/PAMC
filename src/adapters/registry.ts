@@ -30,14 +30,44 @@ export class AdapterRegistry {
     return Array.from(this.adapters.values());
   }
 
-  async discoverAll(): Promise<Array<{ id: string; name: string; discovered: boolean; capabilities: AdapterCapability[] }>> {
+  async discoverAll(): Promise<Array<{
+    id: string;
+    name: string;
+    provider: string;
+    discovered: boolean;
+    connected: boolean;
+    version?: string;
+    endpoint?: string;
+    details?: string;
+    capabilities: AdapterCapability[];
+  }>> {
     const results = [];
     for (const adapter of this.adapters.values()) {
       const discovered = await adapter.discover();
+      let connected = false;
+      let version: string | undefined;
+      let endpoint: string | undefined;
+      let details: string | undefined;
+
+      try {
+        const conn = await adapter.connect();
+        connected = conn.connected;
+        version = conn.version;
+        endpoint = conn.endpoint;
+        details = conn.error;
+      } catch (err: any) {
+        details = err.message;
+      }
+
       results.push({
         id: adapter.id,
         name: adapter.name,
+        provider: adapter.provider,
         discovered,
+        connected,
+        version,
+        endpoint,
+        details,
         capabilities: adapter.getCapabilities()
       });
     }

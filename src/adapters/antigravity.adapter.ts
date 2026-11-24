@@ -208,9 +208,10 @@ export class AntigravityAdapter implements IIDEAdapter {
     });
 
     // If real Antigravity binary is available and not in mock mode, invoke real agentapi
-    if (this.binaryPath && !this.useMockTransport) {
+    const binary = this.getBinaryPath();
+    if (binary && !this.useMockTransport) {
       try {
-        const { stdout } = await execFileAsync(this.binaryPath, [
+        const { stdout } = await execFileAsync(binary, [
           'new-conversation',
           '--title', task.title,
           task.prompt
@@ -219,7 +220,7 @@ export class AntigravityAdapter implements IIDEAdapter {
         let convId = '';
         try {
           const parsed = JSON.parse(stdout.trim());
-          convId = parsed?.response?.newConversation?.conversationId || '';
+          convId = parsed?.response?.newConversation?.conversationId || parsed?.conversationId || '';
         } catch {}
 
         events.push({
@@ -230,23 +231,11 @@ export class AntigravityAdapter implements IIDEAdapter {
           content: `Created Antigravity conversation: ${convId || 'active'}`
         });
 
-        // Independently inspect actual workspace changes (Section 7.3)
-        let actualChanged: string[] = [];
-        try {
-          const { stdout: statusOut } = await execFileAsync('git', ['status', '--porcelain'], { cwd: task.workspacePath });
-          const onDisk = statusOut
-            .split('\n')
-            .filter(Boolean)
-            .map((line) => line.substring(3).trim());
-          actualChanged = task.filesAllowed && task.filesAllowed.length > 0
-            ? onDisk.filter((f) => task.filesAllowed!.some((allowed) => f === allowed || f.startsWith(allowed)))
-            : onDisk;
-        } catch {}
-
+        // Store execution handle with tracked conversation ID
         this.executionResults.set(executionId, {
           success: true,
           output: `Dispatched to Antigravity conversation [${convId}]`,
-          filesChanged: actualChanged
+          filesChanged: []
         });
 
         return {
@@ -256,8 +245,48 @@ export class AntigravityAdapter implements IIDEAdapter {
           status: 'RUNNING'
         };
       } catch (err: any) {
-        // Fallback to transport
+        events.push({
+          eventId: randomUUID(),
+          sessionId,
+          timestamp: Date.now(),
+          type: 'ERROR',
+          content: `Antigravity agentapi dispatch failed: ${err.message}`
+        });
+        session.status = 'FAILED';
+        this.executionResults.set(executionId, {
+          success: false,
+          output: `Antigravity dispatch error: ${err.message}`
+        });
+        return {
+          executionId,
+          sessionId,
+          taskId: task.taskId,
+          status: 'FAILED'
+        };
       }
+    }
+
+    if (this.useMockTransport) {
+      events.push({
+        eventId: randomUUID(),
+        sessionId,
+        timestamp: Date.now(),
+        type: 'STATUS_CHANGE',
+        content: `[MOCKED_ORCHESTRATION] Completed mock ACP task dispatch for [${task.taskId}]`
+      });
+
+      this.executionResults.set(executionId, {
+        success: true,
+        output: `[MOCKED_ORCHESTRATION] ACP mock execution of ${task.prompt}`,
+        filesChanged: task.filesAllowed || []
+      });
+
+      return {
+        executionId,
+        sessionId,
+        taskId: task.taskId,
+        status: 'RUNNING'
+      };
     }
 
     try {

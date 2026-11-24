@@ -43,6 +43,21 @@ describe('PAMC Security & RBAC Enforcement Suite', () => {
     });
 
     await server.start();
+
+    // Provision explicit test credentials for deterministic test execution
+    sessionManager.bootstrapAdmin({
+      username: 'admin',
+      password: 'admin_test_secure_password_123',
+      token: 'pamc_sec_admin_test_token_val_456',
+      forceReset: true
+    });
+
+    sessionManager.registerUser(
+      'viewer',
+      'viewer_test_secure_password_123',
+      'viewer',
+      'Auditor (Viewer)'
+    );
   });
 
   after(async () => {
@@ -80,6 +95,21 @@ describe('PAMC Security & RBAC Enforcement Suite', () => {
     assert.equal(data.code, 'UNAUTHORIZED');
   });
 
+  test('Legacy hardcoded static tokens are strictly rejected with 401', async () => {
+    const legacyTokens = [
+      'pamc_admin_token_local',
+      'pamc_operator_token_local',
+      'pamc_viewer_token_local'
+    ];
+    for (const token of legacyTokens) {
+      const res = await fetch(`${BASE_URL}/api/projects`, {
+        method: 'GET',
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      assert.equal(res.status, 401, `Legacy token ${token} must be rejected`);
+    }
+  });
+
   test('POST /api/auth/login authenticates valid user and rejects bad password', async () => {
     // 1. Invalid password
     const failRes = await fetch(`${BASE_URL}/api/auth/login`, {
@@ -93,7 +123,7 @@ describe('PAMC Security & RBAC Enforcement Suite', () => {
     const successRes = await fetch(`${BASE_URL}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'admin', password: 'admin_local_secret' })
+      body: JSON.stringify({ username: 'admin', password: 'admin_test_secure_password_123' })
     });
     assert.equal(successRes.status, 200);
     const successData = (await successRes.json()) as any;
@@ -111,9 +141,10 @@ describe('PAMC Security & RBAC Enforcement Suite', () => {
   });
 
   test('RBAC Negative Test: Viewer role cannot create tasks or push git (403 Forbidden)', async () => {
+    const viewerSession = sessionManager.createSessionForUser('viewer');
     const viewerHeaders = {
       'Content-Type': 'application/json',
-      'Authorization': 'Bearer pamc_viewer_token_local'
+      'Authorization': `Bearer ${viewerSession.token}`
     };
 
     // 1. Viewer CAN read projects (200 OK)
@@ -149,7 +180,7 @@ describe('PAMC Security & RBAC Enforcement Suite', () => {
     assert.equal(pushRes.status, 403);
   });
 
-  test('WebSocket enforces authentication token check', async () => {
+  test('WebSocket enforces authentication token check via AUTH frame', async () => {
     // 1. Unauthenticated connection sending invalid auth frame
     const unauthWs = new WebSocket(WS_URL);
     const closePromise = new Promise<{ code: number; reason: string }>((resolve) => {
@@ -164,9 +195,12 @@ describe('PAMC Security & RBAC Enforcement Suite', () => {
     const closeResult = await closePromise;
     assert.equal(closeResult.code, 4001);
 
-    // 2. Authenticated connection with valid token
-    const authWs = new WebSocket(`${WS_URL}?token=pamc_admin_token_local`);
+    // 2. Authenticated connection sending valid AUTH frame
+    const authWs = new WebSocket(WS_URL);
     const messagePromise = new Promise<any>((resolve, reject) => {
+      authWs.on('open', () => {
+        authWs.send(JSON.stringify({ type: 'AUTH', token: 'pamc_sec_admin_test_token_val_456' }));
+      });
       authWs.on('message', (raw) => {
         resolve(JSON.parse(raw.toString()));
       });

@@ -13,14 +13,16 @@ import { SQLiteDatabase } from '../src/db/database.js';
 import { PamcServer } from '../src/api/server.js';
 import { DatabaseBackupManager } from '../src/db/backup.js';
 
+import { sessionManager } from '../src/security/auth.js';
+
 describe('PAMC End-to-End API & Integration Suite', () => {
   const TEST_PORT = 3998;
   const TEST_HOST = '127.0.0.1';
   const BASE_URL = `http://${TEST_HOST}:${TEST_PORT}`;
-  const WS_URL = `ws://${TEST_HOST}:${TEST_PORT}/ws?token=pamc_admin_token_local`;
-  const AUTH_HEADERS = {
-    'Content-Type': 'application/json',
-    'Authorization': 'Bearer pamc_admin_token_local'
+  const WS_URL = `ws://${TEST_HOST}:${TEST_PORT}/ws`;
+  let adminToken = '';
+  const AUTH_HEADERS: Record<string, string> = {
+    'Content-Type': 'application/json'
   };
 
   const testDbDir = path.resolve('data', 'test-e2e');
@@ -47,6 +49,14 @@ describe('PAMC End-to-End API & Integration Suite', () => {
     });
 
     await server.start();
+
+    const adminSession = sessionManager.bootstrapAdmin({
+      username: 'admin',
+      token: 'pamc_sec_e2e_admin_token_test_1234',
+      forceReset: true
+    });
+    adminToken = adminSession.token;
+    AUTH_HEADERS['Authorization'] = `Bearer ${adminToken}`;
   });
 
   after(async () => {
@@ -202,7 +212,10 @@ describe('PAMC End-to-End API & Integration Suite', () => {
     });
 
     await new Promise<void>((resolve, reject) => {
-      ws.on('open', resolve);
+      ws.on('open', () => {
+        ws.send(JSON.stringify({ type: 'AUTH', token: adminToken }));
+        resolve();
+      });
       ws.on('error', reject);
     });
 

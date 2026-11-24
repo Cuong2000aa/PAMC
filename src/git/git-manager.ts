@@ -454,13 +454,83 @@ export class GitManager {
     if (!token) {
       return {
         success: false,
-        error: 'GitLab credentials missing: Install/login via "glab auth login" or provide GITLAB_TOKEN environment variable.'
+        error: 'GitLab delivery blocked: Neither glab CLI nor GITLAB_TOKEN is configured. Run "glab auth login" or set GITLAB_TOKEN environment variable.'
       };
     }
 
-    return {
-      success: false,
-      error: 'GitLab remote project not found or unauthenticated.'
-    };
+    // Resolve remote origin URL to determine host and project path
+    let originUrl = '';
+    try {
+      const { stdout } = await execFileAsync('git', ['remote', 'get-url', 'origin'], { cwd: params.repoPath });
+      originUrl = stdout.trim();
+    } catch {
+      return {
+        success: false,
+        error: 'GitLab delivery failed: Git repository has no configured remote "origin"'
+      };
+    }
+
+    let host = 'gitlab.com';
+    let projectPath = '';
+
+    const httpsMatch = originUrl.match(/https?:\/\/([^/]+)\/(.+?)(?:\.git)?$/);
+    const sshMatch = originUrl.match(/git@([^:]+):(.+?)(?:\.git)?$/);
+
+    if (httpsMatch) {
+      host = httpsMatch[1];
+      projectPath = httpsMatch[2];
+    } else if (sshMatch) {
+      host = sshMatch[1];
+      projectPath = sshMatch[2];
+    } else {
+      return {
+        success: false,
+        error: `Cannot parse GitLab project path from origin URL: "${originUrl}"`
+      };
+    }
+
+    const apiUrl = `https://${host}/api/v4/projects/${encodeURIComponent(projectPath)}/merge_requests`;
+    try {
+      const res = await fetch(apiUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'PRIVATE-TOKEN': token
+        },
+        body: JSON.stringify({
+          source_branch: params.head,
+          target_branch: params.base,
+          title: params.title,
+          description: params.body
+        })
+      });
+
+      const data = (await res.json().catch(() => ({}))) as any;
+      if (res.status === 201) {
+        return {
+          success: true,
+          prUrl: data.web_url,
+          prNumber: data.iid
+        };
+      }
+
+      if (res.status === 409) {
+        const msg = Array.isArray(data.message) ? data.message.join('; ') : (data.message || 'MR already exists');
+        return {
+          success: false,
+          error: `Merge Request conflict (409): ${msg}`
+        };
+      }
+
+      return {
+        success: false,
+        error: `GitLab API responded with ${res.status}: ${JSON.stringify(data.message || data.error || res.statusText)}`
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: `GitLab REST API request failed: ${err.message}`
+      };
+    }
   }
 }

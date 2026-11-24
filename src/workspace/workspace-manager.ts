@@ -7,11 +7,137 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { createHash } from 'node:crypto';
 import type { WorkspaceLockRepository } from '../db/repositories.js';
 import type { WorkspaceLock } from '../core/types.js';
 import { eventBus } from '../core/event-bus.js';
 
 const execFileAsync = promisify(execFile);
+
+export interface FileSnapshot {
+  path: string; // relative to workspacePath
+  hash: string; // sha256 of contents
+  size: number;
+  mtime: number;
+}
+
+export interface WorkspaceSnapshot {
+  workspacePath: string;
+  timestamp: number;
+  files: Map<string, FileSnapshot>;
+}
+
+export interface WorkspaceDelta {
+  created: string[];
+  modified: string[];
+  deleted: string[];
+  unmodified: string[];
+  isIdentical: boolean;
+}
+
+export class WorkspaceSnapshotTracker {
+  private defaultExcludes = new Set([
+    '.git',
+    'node_modules',
+    'dist',
+    '.gemini',
+    'data',
+    '.DS_Store'
+  ]);
+
+  /**
+   * Take an atomic cryptographic SHA-256 snapshot of workspace files
+   */
+  async takeSnapshot(
+    workspacePath: string,
+    options?: { exclude?: string[] }
+  ): Promise<WorkspaceSnapshot> {
+    const files = new Map<string, FileSnapshot>();
+    const excludes = new Set([...this.defaultExcludes, ...(options?.exclude || [])]);
+
+    if (!fs.existsSync(workspacePath)) {
+      return { workspacePath, timestamp: Date.now(), files };
+    }
+
+    const walkDir = (currentDir: string) => {
+      const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (excludes.has(entry.name)) continue;
+
+        const fullPath = path.join(currentDir, entry.name);
+        const relPath = path.relative(workspacePath, fullPath).split(path.sep).join('/');
+
+        if (entry.isDirectory()) {
+          walkDir(fullPath);
+        } else if (entry.isFile() || entry.isSymbolicLink()) {
+          try {
+            const stat = fs.statSync(fullPath);
+            const content = fs.readFileSync(fullPath);
+            const hash = createHash('sha256').update(content).digest('hex');
+            files.set(relPath, {
+              path: relPath,
+              hash,
+              size: stat.size,
+              mtime: stat.mtimeMs
+            });
+          } catch {
+            // Ignore files that cannot be read (e.g. broken symlink)
+          }
+        }
+      }
+    };
+
+    walkDir(workspacePath);
+
+    return {
+      workspacePath,
+      timestamp: Date.now(),
+      files
+    };
+  }
+
+  /**
+   * Compute exact file changes between pre-execution and post-execution snapshots
+   */
+  computeDelta(preSnapshot: WorkspaceSnapshot, postSnapshot: WorkspaceSnapshot): WorkspaceDelta {
+    const created: string[] = [];
+    const modified: string[] = [];
+    const deleted: string[] = [];
+    const unmodified: string[] = [];
+
+    // Check files in postSnapshot
+    for (const [relPath, postFile] of postSnapshot.files.entries()) {
+      const preFile = preSnapshot.files.get(relPath);
+      if (!preFile) {
+        created.push(relPath);
+      } else if (preFile.hash !== postFile.hash) {
+        modified.push(relPath);
+      } else {
+        unmodified.push(relPath);
+      }
+    }
+
+    // Check files deleted from preSnapshot
+    for (const [relPath] of preSnapshot.files.entries()) {
+      if (!postSnapshot.files.has(relPath)) {
+        deleted.push(relPath);
+      }
+    }
+
+    created.sort();
+    modified.sort();
+    deleted.sort();
+    unmodified.sort();
+
+    return {
+      created,
+      modified,
+      deleted,
+      unmodified,
+      isIdentical: created.length === 0 && modified.length === 0 && deleted.length === 0
+    };
+  }
+}
 
 export class ConcurrentModificationError extends Error {
   constructor(public filePath: string, public holderAgentId: string, public requestingAgentId: string) {
@@ -23,7 +149,17 @@ export class ConcurrentModificationError extends Error {
 }
 
 export class WorkspaceManager {
+  public snapshotTracker = new WorkspaceSnapshotTracker();
+
   constructor(private lockRepo: WorkspaceLockRepository) {}
+
+  async takeSnapshot(workspacePath: string, options?: { exclude?: string[] }): Promise<WorkspaceSnapshot> {
+    return this.snapshotTracker.takeSnapshot(workspacePath, options);
+  }
+
+  computeDelta(preSnapshot: WorkspaceSnapshot, postSnapshot: WorkspaceSnapshot): WorkspaceDelta {
+    return this.snapshotTracker.computeDelta(preSnapshot, postSnapshot);
+  }
 
   /**
    * Acquire exclusive lock on a file for an active agent turn (Decision Q7)

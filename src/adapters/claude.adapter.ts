@@ -1,11 +1,14 @@
 /**
  * PAMC Claude Code Adapter
- * Integration via CLI runner, streaming stdout/stderr, and session transcript parser
+ * Inspects host for real Claude Code CLI binary.
+ * If binary is missing, truthfully reports UNSUPPORTED / NOT_CONNECTED.
+ * Never fabricates synthetic execution results or fakes file modifications (Mandate V3).
  */
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as os from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type {
   IIDEAdapter,
@@ -17,6 +20,8 @@ import type {
   NormalizedEvent
 } from './adapter.interface.js';
 
+const execFileAsync = promisify(execFile);
+
 export class ClaudeCodeAdapter implements IIDEAdapter {
   readonly id = 'claude-adapter';
   readonly name = 'Claude Code CLI Adapter';
@@ -26,19 +31,82 @@ export class ClaudeCodeAdapter implements IIDEAdapter {
   private activeSessions = new Map<string, AgentSession>();
   private sessionEvents = new Map<string, NormalizedEvent[]>();
   private executionResults = new Map<string, { success: boolean; output: string; filesChanged?: string[] }>();
+  private binaryPath: string | null = null;
+  public useMockTransport: boolean = false;
+
+  constructor(options?: { useMockTransport?: boolean }) {
+    if (options?.useMockTransport !== undefined) {
+      this.useMockTransport = options.useMockTransport;
+    }
+  }
+
+  /**
+   * Resolve real Claude CLI binary in PATH
+   */
+  public async resolveBinary(): Promise<string | null> {
+    if (this.binaryPath) return this.binaryPath;
+
+    try {
+      const { stdout } = await execFileAsync('which', ['claude'], { timeout: 3000 });
+      const found = stdout.trim();
+      if (found && fs.existsSync(found)) {
+        this.binaryPath = found;
+        return found;
+      }
+    } catch {}
+
+    const candidates = [
+      '/usr/local/bin/claude',
+      '/opt/homebrew/bin/claude',
+      path.join(process.env.HOME || '', '.npm-global', 'bin', 'claude'),
+      path.join(process.env.HOME || '', '.local', 'bin', 'claude')
+    ];
+    for (const cand of candidates) {
+      if (fs.existsSync(cand)) {
+        this.binaryPath = cand;
+        return cand;
+      }
+    }
+
+    return null;
+  }
 
   async discover(): Promise<boolean> {
-    const defaultClaudePath = path.join(os.homedir(), '.claude');
-    return fs.existsSync(defaultClaudePath);
+    if (this.useMockTransport) return true;
+    const binary = await this.resolveBinary();
+    return binary !== null;
   }
 
   async connect(): Promise<ConnectionResult> {
-    const discovered = await this.discover();
-    return {
-      connected: discovered,
-      version: 'Claude Code 0.2.x',
-      endpoint: 'cli://claude'
-    };
+    if (this.useMockTransport) {
+      return {
+        connected: true,
+        version: 'Mock Claude CLI [MOCKED_ORCHESTRATION]',
+        endpoint: 'mock://claude'
+      };
+    }
+
+    const binary = await this.resolveBinary();
+    if (!binary) {
+      return {
+        connected: false,
+        error: 'Claude Code CLI binary is not installed in PATH (UNSUPPORTED on this host)'
+      };
+    }
+
+    try {
+      const { stdout } = await execFileAsync(binary, ['--version'], { timeout: 5000 });
+      return {
+        connected: true,
+        version: stdout.trim() || 'Claude Code',
+        endpoint: binary
+      };
+    } catch (err: any) {
+      return {
+        connected: false,
+        error: `Claude Code binary check failed: ${err.message}`
+      };
+    }
   }
 
   async initialize(): Promise<boolean> {
@@ -49,7 +117,9 @@ export class ClaudeCodeAdapter implements IIDEAdapter {
     const conn = await this.connect();
     return {
       healthy: conn.connected,
-      details: conn.connected ? 'Claude config detected (~/.claude)' : 'Claude CLI directory not found'
+      details: conn.connected
+        ? `Binary: ${conn.endpoint} (${conn.version})`
+        : conn.error || 'Claude Code CLI not installed (UNSUPPORTED)'
     };
   }
 
@@ -70,6 +140,25 @@ export class ClaudeCodeAdapter implements IIDEAdapter {
   }
 
   async createSession(agentId: string, workspacePath: string): Promise<AgentSession> {
+    const binary = await this.resolveBinary();
+    if (!binary && !this.useMockTransport) {
+      const sessionId = `claude-sess-${randomUUID()}`;
+      const session: AgentSession = {
+        sessionId,
+        adapterId: this.id,
+        agentId,
+        status: 'DISCONNECTED',
+        startedAt: Date.now(),
+        metadata: {
+          workspacePath,
+          error: 'Claude Code CLI not installed (UNSUPPORTED on this host)'
+        }
+      };
+      this.activeSessions.set(sessionId, session);
+      this.sessionEvents.set(sessionId, []);
+      return session;
+    }
+
     const sessionId = `claude-sess-${randomUUID()}`;
     const session: AgentSession = {
       sessionId,
@@ -77,7 +166,7 @@ export class ClaudeCodeAdapter implements IIDEAdapter {
       agentId,
       status: 'READY',
       startedAt: Date.now(),
-      metadata: { workspacePath, runtime: 'claude-agent-runner' }
+      metadata: { workspacePath, binary: binary || 'mock' }
     };
     this.activeSessions.set(sessionId, session);
     this.sessionEvents.set(sessionId, []);
@@ -91,25 +180,66 @@ export class ClaudeCodeAdapter implements IIDEAdapter {
   async sendTask(sessionId: string, task: TaskPayload): Promise<ExecutionHandle> {
     const session = this.activeSessions.get(sessionId);
     if (!session || session.status === 'FAILED' || session.status === 'DISCONNECTED') {
-      throw new Error(`Claude session ${sessionId} is not active`);
+      throw new Error(`Claude session ${sessionId} is not active (Claude Code CLI is not available on this host)`);
+    }
+
+    const binary = await this.resolveBinary();
+    if (!binary && !this.useMockTransport) {
+      throw new Error('BLOCKED: Claude Code CLI binary is not installed in PATH. Cannot dispatch task.');
     }
 
     const executionId = `exec-${randomUUID()}`;
     const events = this.sessionEvents.get(sessionId) || [];
 
+    if (this.useMockTransport) {
+      events.push({
+        eventId: randomUUID(),
+        sessionId,
+        timestamp: Date.now(),
+        type: 'TEXT',
+        content: `[MOCKED_ORCHESTRATION] Simulated Claude Code task dispatch for ${task.taskId}`
+      });
+
+      this.executionResults.set(executionId, {
+        success: true,
+        output: `[MOCKED_ORCHESTRATION] Mock execution of ${task.prompt}`,
+        filesChanged: []
+      });
+
+      return {
+        executionId,
+        sessionId,
+        taskId: task.taskId,
+        status: 'RUNNING'
+      };
+    }
+
+    // Real CLI execution when binary is available
     events.push({
       eventId: randomUUID(),
       sessionId,
       timestamp: Date.now(),
       type: 'TEXT',
-      content: `Claude Code execution started for task ${task.taskId}`
+      content: `Dispatched task [${task.taskId}] to Claude CLI: ${binary}`
     });
 
-    this.executionResults.set(executionId, {
-      success: true,
-      output: `Executed prompt via Claude CLI: ${task.prompt}`,
-      filesChanged: task.filesAllowed
-    });
+    try {
+      const { stdout, stderr } = await execFileAsync(binary!, [
+        '--prompt', task.prompt,
+        '--cwd', task.workspacePath
+      ], { timeout: 60000, cwd: task.workspacePath });
+
+      this.executionResults.set(executionId, {
+        success: true,
+        output: stdout || stderr,
+        filesChanged: []
+      });
+    } catch (err: any) {
+      this.executionResults.set(executionId, {
+        success: false,
+        output: `Claude CLI execution failed: ${err.message}`
+      });
+    }
 
     return {
       executionId,
@@ -167,3 +297,4 @@ export class ClaudeCodeAdapter implements IIDEAdapter {
     await this.disconnect();
   }
 }
+

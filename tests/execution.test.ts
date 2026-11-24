@@ -1,5 +1,5 @@
-import test from 'node:test';
-import assert from 'node:assert';
+import { test, describe } from 'node:test';
+import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { SQLiteDatabase } from '../src/db/database.js';
@@ -13,48 +13,49 @@ import { WorkspaceManager, ConcurrentModificationError } from '../src/workspace/
 import { createDefaultAdapterRegistry } from '../src/adapters/registry.js';
 import { GitManager } from '../src/git/git-manager.js';
 
-test('Multi-IDE Adapter Registry and Adapter capabilities', async () => {
-  const registry = createDefaultAdapterRegistry();
-  const adapters = registry.list();
+describe('PAMC Execution & Workspace Concurrency Suite', () => {
+  test('Multi-IDE Adapter Registry and Adapter capabilities', async () => {
+    const registry = createDefaultAdapterRegistry({ useMockTransport: true });
+    const adapters = registry.list();
 
-  assert.strictEqual(adapters.length, 3);
+    assert.strictEqual(adapters.length, 3);
 
-  const cursor = registry.getById('cursor-adapter');
-  assert.ok(cursor);
-  assert.strictEqual(cursor?.provider, 'cursor');
-  const cursorCaps = cursor.getCapabilities();
-  assert.ok(cursorCaps.includes('MCP_SERVER'));
-  assert.ok(cursorCaps.includes('WORKSPACE_ACCESS'));
+    const cursor = registry.getById('cursor-adapter');
+    assert.ok(cursor);
+    assert.strictEqual(cursor?.provider, 'cursor');
+    const cursorCaps = cursor.getCapabilities();
+    assert.ok(cursorCaps.includes('MCP_SERVER'));
+    assert.ok(cursorCaps.includes('WORKSPACE_ACCESS'));
 
-  const antigravity = registry.getById('antigravity-adapter');
-  assert.ok(antigravity);
-  assert.strictEqual(antigravity?.provider, 'antigravity');
-  const agyCaps = antigravity.getCapabilities();
-  assert.ok(agyCaps.includes('ACP_PROTOCOL'));
-  assert.ok(agyCaps.includes('SESSION_CONTROL'));
+    const antigravity = registry.getById('antigravity-adapter');
+    assert.ok(antigravity);
+    assert.strictEqual(antigravity?.provider, 'antigravity');
+    const agyCaps = antigravity.getCapabilities();
+    assert.ok(agyCaps.includes('ACP_PROTOCOL'));
+    assert.ok(agyCaps.includes('SESSION_CONTROL'));
 
-  // Test session lifecycle on Antigravity adapter
-  const session = await antigravity.createSession('agent-agy-1', '/tmp/workspace');
-  assert.strictEqual(session.status, 'ACTIVE');
+    // Test session lifecycle on Antigravity adapter
+    const session = await antigravity.createSession('agent-agy-1', '/tmp/workspace');
+    assert.strictEqual(session.status, 'ACTIVE');
 
-  const execution = await antigravity.sendTask(session.sessionId, {
-    taskId: 'task-123',
-    title: 'Run Analysis',
-    prompt: 'Check architecture',
-    workspacePath: '/tmp/workspace'
+    const execution = await antigravity.sendTask(session.sessionId, {
+      taskId: 'task-123',
+      title: 'Run Analysis',
+      prompt: 'Check architecture',
+      workspacePath: '/tmp/workspace'
+    });
+    assert.strictEqual(execution.status, 'RUNNING');
+
+    const events = [];
+    for await (const evt of antigravity.streamEvents(session.sessionId)) {
+      events.push(evt);
+    }
+    assert.ok(events.length > 0);
+
+    await antigravity.cancelSession(session.sessionId);
+    const statusAfter = await antigravity.getSessionStatus(session.sessionId);
+    assert.strictEqual(statusAfter, 'COMPLETED');
   });
-  assert.strictEqual(execution.status, 'RUNNING');
-
-  const events = [];
-  for await (const evt of antigravity.streamEvents(session.sessionId)) {
-    events.push(evt);
-  }
-  assert.ok(events.length > 0);
-
-  await antigravity.cancelSession(session.sessionId);
-  const statusAfter = await antigravity.getSessionStatus(session.sessionId);
-  assert.strictEqual(statusAfter, 'COMPLETED');
-});
 
 test('WorkspaceManager shared file locking and concurrent collision prevention', () => {
   const db = new SQLiteDatabase(':memory:');
@@ -189,4 +190,56 @@ test('GitManager diff hashing and pre-push safety verification', async () => {
   // 3. Pre-push check on feature branch passes
   const featureCheck = await git.prePushSafetyCheck(currentRepo, 'feature/new-agent');
   assert.strictEqual(featureCheck.passed, true);
+});
+
+test('WorkspaceSnapshotTracker cryptographic attribution delta calculation', async () => {
+  const wsManager = new WorkspaceManager(new WorkspaceLockRepository(new SQLiteDatabase(':memory:')));
+  const tempDir = path.resolve('data', 'test-snapshot-attribution');
+  if (fs.existsSync(tempDir)) {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+  fs.mkdirSync(tempDir, { recursive: true });
+
+  // 1. Initial workspace state
+  fs.writeFileSync(path.join(tempDir, 'existing.ts'), 'const existing = 1;\n');
+  fs.writeFileSync(path.join(tempDir, 'will_modify.ts'), 'const initial = "hello";\n');
+  fs.writeFileSync(path.join(tempDir, 'will_delete.ts'), 'const goodbye = true;\n');
+
+  // Take Pre-execution snapshot
+  const preSnapshot = await wsManager.takeSnapshot(tempDir);
+  assert.strictEqual(preSnapshot.files.size, 3);
+  assert.ok(preSnapshot.files.has('existing.ts'));
+  assert.ok(preSnapshot.files.has('will_modify.ts'));
+  assert.ok(preSnapshot.files.has('will_delete.ts'));
+
+  // 2. Perform file operations (simulate agent turn)
+  fs.writeFileSync(path.join(tempDir, 'will_modify.ts'), 'const modified = "world";\n');
+  fs.writeFileSync(path.join(tempDir, 'created.ts'), 'export const newFeature = 42;\n');
+  fs.unlinkSync(path.join(tempDir, 'will_delete.ts'));
+
+  // Take Post-execution snapshot
+  const postSnapshot = await wsManager.takeSnapshot(tempDir);
+  assert.strictEqual(postSnapshot.files.size, 3);
+  assert.ok(postSnapshot.files.has('existing.ts'));
+  assert.ok(postSnapshot.files.has('will_modify.ts'));
+  assert.ok(postSnapshot.files.has('created.ts'));
+  assert.strictEqual(postSnapshot.files.has('will_delete.ts'), false);
+
+  // Compute delta
+  const delta = wsManager.computeDelta(preSnapshot, postSnapshot);
+  assert.deepStrictEqual(delta.created, ['created.ts']);
+  assert.deepStrictEqual(delta.modified, ['will_modify.ts']);
+  assert.deepStrictEqual(delta.deleted, ['will_delete.ts']);
+  assert.deepStrictEqual(delta.unmodified, ['existing.ts']);
+  assert.strictEqual(delta.isIdentical, false);
+
+  // Assert identical delta when no changes occur
+  const identicalDelta = wsManager.computeDelta(postSnapshot, postSnapshot);
+  assert.strictEqual(identicalDelta.isIdentical, true);
+  assert.strictEqual(identicalDelta.created.length, 0);
+  assert.strictEqual(identicalDelta.modified.length, 0);
+  assert.strictEqual(identicalDelta.deleted.length, 0);
+
+  fs.rmSync(tempDir, { recursive: true, force: true });
+  });
 });

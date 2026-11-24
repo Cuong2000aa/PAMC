@@ -91,7 +91,7 @@ export class SecretManager {
     // 2. Redact common pattern signatures (OpenAI, GitHub, AWS, Private Keys)
     sanitized = sanitized.replace(/sk-[a-zA-Z0-9]{32,}/g, '[REDACTED_API_KEY]');
     sanitized = sanitized.replace(/ghp_[a-zA-Z0-9]{36,}/g, '[REDACTED_GITHUB_TOKEN]');
-    sanitized = sanitized.replace(/AIza[0-9A-Za-z-_]{35}/g, '[REDACTED_GOOGLE_KEY]');
+    sanitized = sanitized.replace(/AIza[0-9A-Za-z-_]{30,}/g, '[REDACTED_GOOGLE_KEY]');
     sanitized = sanitized.replace(/-----BEGIN [A-Z]+ PRIVATE KEY-----[^-]+-----END [A-Z]+ PRIVATE KEY-----/gs, '[REDACTED_PRIVATE_KEY]');
 
     return sanitized;

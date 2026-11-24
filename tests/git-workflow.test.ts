@@ -119,4 +119,25 @@ describe('PAMC Git Workflow & Pre-Push Safety Verification Suite', () => {
     assert.ok(prResult.error?.includes('Repository has no remote "origin" configured'));
     assert.equal(prResult.prUrl, undefined);
   });
+
+  test('GitLab Merge Request creation truthfully reports BLOCKED when glab/token missing', async () => {
+    // Attempt GitLab MR on host where glab CLI is missing and no token configured
+    const prevToken = process.env.GITLAB_TOKEN;
+    delete process.env.GITLAB_TOKEN;
+
+    const mrResult = await gitManager.createPullRequest({
+      repoPath: testRepoDir,
+      title: 'Add Auth Flow',
+      body: 'MR body description',
+      head: 'feature/auth-flow',
+      base: 'main',
+      provider: 'gitlab'
+    });
+
+    if (prevToken) process.env.GITLAB_TOKEN = prevToken;
+
+    assert.equal(mrResult.success, false);
+    assert.ok(mrResult.error?.includes('GitLab delivery blocked'));
+    assert.equal(mrResult.prUrl, undefined);
+  });
 });

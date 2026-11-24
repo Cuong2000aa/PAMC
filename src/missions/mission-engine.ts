@@ -238,6 +238,13 @@ export class MissionEngine {
       throw new Error(`Mission ${params.missionId} not found`);
     }
 
+    // Verify all planned tasks are actually completed before delivery (Mandate V3 truthfulness)
+    const tasks = this.taskRepo.listByMission(params.missionId);
+    const hasUnfinished = tasks.some((t) => t.status !== 'DONE' && t.status !== 'DELIVERED');
+    if (hasUnfinished) {
+      throw new Error(`Cannot deliver mission ${params.missionId}: All underlying tasks must be DONE or DELIVERED before final mission delivery.`);
+    }
+
     mission.status = 'COMPLETED';
     mission.deliveryUrl = params.deliveryUrl;
     mission.prNumber = params.prNumber || null;

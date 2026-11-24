@@ -53,13 +53,13 @@
         <i class="fa-solid fa-moon text-sm"></i>
       </button>
 
-      <div class="flex items-center gap-2 pl-2 border-l border-slate-800">
+      <div onclick="showLoginModal()" class="flex items-center gap-2 pl-2 border-l border-slate-800 cursor-pointer hover:opacity-80 transition" title="Click to Switch User / Log In">
         <div class="w-7 h-7 rounded-full bg-brand-600 flex items-center justify-center font-bold text-white text-xs">
-          A
+          <i class="fa-solid fa-user-shield text-xs"></i>
         </div>
         <div class="text-left">
-          <div class="font-medium text-slate-200">Lead Architect</div>
-          <div class="text-[10px] text-brand-400">ADMIN (macOS)</div>
+          <div class="font-medium text-slate-200">System Operator</div>
+          <div class="text-[10px] text-brand-400">AUTH / SESSION</div>
         </div>
       </div>
     </div>
@@ -192,44 +192,77 @@
 
     // WebSocket connection
     let ws;
+    let wsReconnectTimeout;
     function initWebSocket() {
-      const token = localStorage.getItem('pamc_token') || 'pamc_admin_token_local';
+      if (wsReconnectTimeout) clearTimeout(wsReconnectTimeout);
+      const token = localStorage.getItem('pamc_token');
+      if (!token) {
+        document.getElementById('ws-status-text').textContent = 'AUTH REQUIRED';
+        document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400';
+        showLoginModal('Authentication required. Please log in or enter an admin token.');
+        return;
+      }
+
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws?token=${token}`;
+      const wsUrl = `${protocol}//${window.location.host}/ws`;
+
+      try {
+        if (ws) {
+          ws.onclose = null;
+          ws.close();
+        }
+      } catch {}
+
       ws = new WebSocket(wsUrl);
 
       ws.onopen = () => {
-        document.getElementById('ws-status-text').textContent = 'WEBSOCKET CONNECTED';
-        document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400';
+        // Send initial AUTH frame (Finding F-02 security compliance)
+        ws.send(JSON.stringify({ type: 'AUTH', token }));
       };
 
       ws.onmessage = (event) => {
         try {
           const envelope = JSON.parse(event.data);
+          if (envelope.type === 'CONNECTED') {
+            document.getElementById('ws-status-text').textContent = 'WEBSOCKET CONNECTED';
+            document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400';
+            refreshData();
+            return;
+          }
           console.log('[PAMC WS Event]', envelope);
           refreshData();
         } catch {}
       };
 
-      ws.onclose = () => {
-        document.getElementById('ws-status-text').textContent = 'DISCONNECTED (RETRYING)';
-        document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400';
-        setTimeout(initWebSocket, 3000);
+      ws.onclose = (event) => {
+        if (event.code === 4001) {
+          document.getElementById('ws-status-text').textContent = 'UNAUTHORIZED';
+          document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400';
+          showLoginModal('Session expired or invalid token. Please log in again.');
+        } else {
+          document.getElementById('ws-status-text').textContent = 'DISCONNECTED (RETRYING)';
+          document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400';
+          wsReconnectTimeout = setTimeout(initWebSocket, 3000);
+        }
       };
     }
 
     // API Helper with Token Authentication
     async function api(path, options = {}) {
-      const token = localStorage.getItem('pamc_token') || 'pamc_admin_token_local';
+      const token = localStorage.getItem('pamc_token');
       try {
         const res = await fetch(path, {
           ...options,
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`,
+            ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
             ...(options.headers || {})
           }
         });
+        if (res.status === 401) {
+          showLoginModal('Authentication required to access this resource.');
+          throw new Error('Unauthorized');
+        }
         if (!res.ok) {
           const err = await res.json().catch(() => ({ error: res.statusText }));
           throw new Error(err.error || res.statusText);
@@ -238,6 +271,71 @@
       } catch (err) {
         console.error(`API Error on ${path}:`, err);
         throw err;
+      }
+    }
+
+    function showLoginModal(message = '') {
+      const modal = document.getElementById('modal-container');
+      const content = document.getElementById('modal-content');
+      modal.classList.remove('hidden');
+      content.innerHTML = `
+        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+          <h3 class="font-bold text-white flex items-center gap-2">
+            <i class="fa-solid fa-lock text-brand-400"></i> PAMC Authentication
+          </h3>
+          <button onclick="closeModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        ${message ? `<div class="p-2.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">${message}</div>` : ''}
+        <div class="space-y-3 text-xs">
+          <div>
+            <label class="block text-slate-400 mb-1">Username</label>
+            <input id="login-username" type="text" value="admin" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white" placeholder="admin">
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Password</label>
+            <input id="login-password" type="password" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white" placeholder="Enter password">
+          </div>
+          <div class="pt-2 border-t border-slate-800">
+            <label class="block text-slate-400 mb-1">Or Direct API Token</label>
+            <input id="login-token" type="password" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white font-mono text-[11px]" placeholder="pamc_sec_...">
+          </div>
+        </div>
+        <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-800 text-xs">
+          <button onclick="handleLoginSubmit()" class="px-4 py-2 rounded bg-brand-600 hover:bg-brand-500 text-white font-medium">Log In</button>
+        </div>
+      `;
+    }
+
+    async function handleLoginSubmit() {
+      const username = document.getElementById('login-username').value.trim();
+      const password = document.getElementById('login-password').value;
+      const directToken = document.getElementById('login-token').value.trim();
+
+      if (directToken) {
+        localStorage.setItem('pamc_token', directToken);
+        closeModal();
+        initWebSocket();
+        refreshData();
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alert('Login failed: ' + (data.error || 'Invalid credentials'));
+          return;
+        }
+        localStorage.setItem('pamc_token', data.token);
+        closeModal();
+        initWebSocket();
+        refreshData();
+      } catch (e) {
+        alert('Login error: ' + e.message);
       }
     }
 
@@ -1273,21 +1371,50 @@
     function renderIntegrations(c) {
       c.innerHTML = `
         <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
-          <h1 class="text-xl font-bold text-white">IDE & Tool Integrations (Decision Q4)</h1>
-          <p class="text-xs text-slate-400">Hybrid integration plane: Native Cursor, Antigravity ACP protocol, and Claude Code</p>
+          <div class="flex items-center justify-between">
+            <div>
+              <h1 class="text-xl font-bold text-white">IDE & Tool Integrations (Decision Q4)</h1>
+              <p class="text-xs text-slate-400">Truthful integration plane: Native Cursor CLI, Antigravity ACP, and Claude Code (Mandate V3)</p>
+            </div>
+            <button onclick="refreshData()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-mono flex items-center gap-1.5 border border-slate-700">
+              <i class="fa-solid fa-arrows-rotate"></i> Re-check Status
+            </button>
+          </div>
           <div class="space-y-3">
-            ${state.integrations.map(i => `
-              <div class="p-4 rounded-lg bg-slate-800 border border-slate-700 space-y-2">
-                <div class="flex items-center justify-between">
-                  <span class="font-bold text-sm text-white">${i.name}</span>
-                  <span class="text-xs font-mono text-emerald-400">${i.discovered ? 'ONLINE' : 'UNAVAILABLE'}</span>
+            ${state.integrations.map(i => {
+              const isBlocked = i.details && (i.details.includes('BLOCKED') || i.details.includes('not authenticated') || i.details.includes('UNAUTHENTICATED'));
+              const isUnsupported = !i.discovered || (i.details && i.details.includes('UNSUPPORTED'));
+
+              let badge = '';
+              if (isUnsupported) {
+                badge = '<span class="px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-mono font-medium">UNSUPPORTED / NOT INSTALLED</span>';
+              } else if (isBlocked) {
+                badge = '<span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-mono font-medium">DISCOVERED (BLOCKED: AUTH REQUIRED)</span>';
+              } else if (i.connected) {
+                badge = '<span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-xs font-mono font-medium">CONNECTED (OPERATIONAL)</span>';
+              } else {
+                badge = '<span class="px-2 py-0.5 rounded bg-slate-500/20 text-slate-400 border border-slate-500/30 text-xs font-mono font-medium">DISCOVERED (STANDBY)</span>';
+              }
+
+              return `
+                <div class="p-4 rounded-lg bg-slate-800 border border-slate-700 space-y-3">
+                  <div class="flex items-center justify-between">
+                    <div>
+                      <span class="font-bold text-sm text-white">${i.name}</span>
+                      <span class="text-xs text-slate-400 font-mono ml-2">Provider: ${i.provider || 'generic'}</span>
+                    </div>
+                    ${badge}
+                  </div>
+                  ${i.version ? `<div class="text-xs text-slate-300 font-mono"><span class="text-slate-500">Version:</span> ${i.version}</div>` : ''}
+                  ${i.endpoint ? `<div class="text-xs text-slate-300 font-mono"><span class="text-slate-500">Binary Endpoint:</span> ${i.endpoint}</div>` : ''}
+                  ${i.details ? `<div class="p-2.5 rounded bg-slate-900/80 border ${isBlocked ? 'border-amber-500/30 text-amber-300' : 'border-slate-800 text-slate-400'} text-xs font-mono">${i.details}</div>` : ''}
+                  <div class="text-[11px] text-slate-400 font-medium">Supported Capabilities:</div>
+                  <div class="flex flex-wrap gap-1.5">
+                    ${(i.capabilities || []).map(cap => `<span class="px-2 py-0.5 rounded bg-slate-900 text-brand-300 font-mono text-[10px]">${cap}</span>`).join('')}
+                  </div>
                 </div>
-                <div class="text-xs text-slate-400">Supported Capabilities:</div>
-                <div class="flex flex-wrap gap-1.5">
-                  ${i.capabilities.map(cap => `<span class="px-2 py-0.5 rounded bg-slate-900 text-brand-300 font-mono text-[10px]">${cap}</span>`).join('')}
-                </div>
-              </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
         </div>
       `;

@@ -117,44 +117,120 @@ export class RBACManager {
 /**
  * Session & Token Lifecycle Manager
  */
+/**
+ * Session & Token Lifecycle Manager
+ * Eliminates insecure hardcoded static tokens and implements cryptographic provisioning.
+ */
+export interface UserStore {
+  findByUsername(username: string): User | null;
+  create(user: { id?: string; username: string; displayName: string; role: Role; passwordHash: string }): User;
+  updatePassword?(username: string, newPasswordHash: string): boolean;
+}
+
 export class SessionManager {
   private sessions = new Map<string, UserSession>();
   private users = new Map<string, User>();
   private failedAttempts = new Map<string, { count: number; lockedUntil: number }>();
+  private userStore?: UserStore;
 
-  constructor() {
-    this.seedDefaultUsers();
+  constructor(userStore?: UserStore) {
+    this.userStore = userStore;
   }
 
-  private seedDefaultUsers(): void {
-    const defaultAccounts: Array<{ username: string; role: Role; name: string; defaultToken: string }> = [
-      { username: 'admin', role: 'admin', name: 'Lead Architect (Admin)', defaultToken: 'pamc_admin_token_local' },
-      { username: 'operator', role: 'operator', name: 'AI Operator', defaultToken: 'pamc_operator_token_local' },
-      { username: 'viewer', role: 'viewer', name: 'Auditor (Viewer)', defaultToken: 'pamc_viewer_token_local' }
-    ];
+  setUserStore(store: UserStore): void {
+    this.userStore = store;
+  }
 
-    for (const acc of defaultAccounts) {
-      const user: User = {
-        id: `user-${acc.username}`,
-        username: acc.username,
-        displayName: acc.name,
-        role: acc.role,
-        passwordHash: hashPassword(`${acc.username}_local_secret`),
-        createdAt: Date.now()
-      };
-      this.users.set(acc.username, user);
+  /**
+   * Provision or bootstrap initial administrator credentials securely.
+   * If no password or token is supplied, cryptographically secure values are generated.
+   */
+  bootstrapAdmin(options?: {
+    username?: string;
+    password?: string;
+    token?: string;
+    forceReset?: boolean;
+  }): { username: string; token: string; password?: string; isNew: boolean } {
+    const username = options?.username || 'admin';
+    const existing = this.getUser(username);
 
-      // Pre-seed persistent development/test session tokens with 30-day expiration
+    if (existing && !options?.forceReset) {
+      // User already exists; generate a session token if none active
+      const token = options?.token || `pamc_sec_${randomUUID().replace(/-/g, '')}_${randomBytes(16).toString('hex')}`;
       const session: UserSession = {
-        userId: user.id,
-        username: user.username,
-        role: acc.role,
+        userId: existing.id,
+        username: existing.username,
+        role: existing.role,
         workspaceId: 'workspace-default',
-        token: acc.defaultToken,
+        token,
         expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000
       };
-      this.sessions.set(acc.defaultToken, session);
+      this.sessions.set(token, session);
+      return { username: existing.username, token, isNew: false };
     }
+
+    const password = options?.password || process.env.PAMC_ADMIN_PASSWORD || randomBytes(16).toString('hex');
+    const token = options?.token || process.env.PAMC_ADMIN_TOKEN || `pamc_sec_${randomUUID().replace(/-/g, '')}_${randomBytes(16).toString('hex')}`;
+
+    const user: User = {
+      id: `user-${username}`,
+      username,
+      displayName: 'System Administrator',
+      role: 'admin',
+      passwordHash: hashPassword(password),
+      createdAt: Date.now()
+    };
+
+    if (this.userStore) {
+      try {
+        this.userStore.create({
+          id: user.id,
+          username: user.username,
+          displayName: user.displayName,
+          role: user.role,
+          passwordHash: user.passwordHash
+        });
+      } catch {
+        if (options?.forceReset && this.userStore.updatePassword) {
+          this.userStore.updatePassword(user.username, user.passwordHash);
+        }
+      }
+    }
+    this.users.set(username, user);
+
+    const session: UserSession = {
+      userId: user.id,
+      username: user.username,
+      role: user.role,
+      workspaceId: 'workspace-default',
+      token,
+      expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000
+    };
+    this.sessions.set(token, session);
+
+    return { username, token, password, isNew: true };
+  }
+
+  /**
+   * Create an explicit session for a known user (e.g. after login or during testing)
+   */
+  createSessionForUser(username: string, durationMs: number = 24 * 60 * 60 * 1000): UserSession {
+    const user = this.getUser(username);
+    if (!user) {
+      throw new Error(`Cannot create session: User "${username}" not found`);
+    }
+
+    const token = `pamc_sec_${randomUUID().replace(/-/g, '')}_${randomBytes(16).toString('hex')}`;
+    const session: UserSession = {
+      userId: user.id,
+      username: user.username,
+      role: user.role,
+      workspaceId: 'workspace-default',
+      token,
+      expiresAt: Date.now() + durationMs
+    };
+    this.sessions.set(token, session);
+    return session;
   }
 
   /**
@@ -167,7 +243,7 @@ export class SessionManager {
       throw new Error(`Account temporarily locked due to repeated failed logins. Please retry in ${Math.ceil((attempt.lockedUntil - Date.now()) / 1000)}s.`);
     }
 
-    const user = this.users.get(username);
+    const user = this.getUser(username);
     if (!user) return null;
 
     if (!verifyPassword(password, user.passwordHash)) {
@@ -199,7 +275,7 @@ export class SessionManager {
    * Validate a session token
    */
   validateToken(token: string): UserSession | null {
-    if (!token) return null;
+    if (!token || typeof token !== 'string') return null;
     const session = this.sessions.get(token);
     if (!session) return null;
 
@@ -222,7 +298,7 @@ export class SessionManager {
    * Register a new user
    */
   registerUser(username: string, password: string, role: Role, displayName: string): User {
-    if (this.users.has(username)) {
+    if (this.getUser(username)) {
       throw new Error(`Username ${username} already exists`);
     }
 
@@ -235,11 +311,24 @@ export class SessionManager {
       createdAt: Date.now()
     };
 
+    if (this.userStore) {
+      this.userStore.create({
+        id: user.id,
+        username: user.username,
+        displayName: user.displayName,
+        role: user.role,
+        passwordHash: user.passwordHash
+      });
+    }
     this.users.set(username, user);
     return user;
   }
 
   getUser(username: string): User | undefined {
+    if (this.userStore) {
+      const dbUser = this.userStore.findByUsername(username);
+      if (dbUser) return dbUser as User;
+    }
     return this.users.get(username);
   }
 
@@ -253,6 +342,15 @@ export class SessionManager {
       }
     }
     return cleaned;
+  }
+
+  /**
+   * Reset all sessions and cached users for test isolation
+   */
+  clearAllForTesting(): void {
+    this.sessions.clear();
+    this.users.clear();
+    this.failedAttempts.clear();
   }
 }
 
