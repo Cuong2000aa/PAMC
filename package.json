@@ -1,0 +1,29 @@
+{
+  "name": "pamc",
+  "version": "1.0.0",
+  "description": "Personal AI Mission Control - Central AI Engineering Control Plane",
+  "private": true,
+  "type": "module",
+  "main": "dist/src/index.js",
+  "bin": {
+    "pamc": "./bin/pamc.js"
+  },
+  "scripts": {
+    "build": "tsc && node scripts/copy-assets.js",
+    "start": "node dist/src/index.js",
+    "dev": "tsc -w",
+    "test": "node --test dist/tests/**/*.test.js",
+    "lint": "tsc --noEmit",
+    "backup": "node ./bin/pamc.js backup",
+    "restore": "node ./bin/pamc.js restore",
+    "verify-db": "node ./bin/pamc.js verify"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.7",
+    "@types/ws": "^8.5.14",
+    "typescript": "^5.7.3"
+  }
+}

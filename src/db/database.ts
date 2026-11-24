@@ -1,0 +1,132 @@
+/**
+ * PAMC Database Abstraction Layer
+ * Supports Node 22 native SQLite with WAL mode and migration runner
+ */
+
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export interface IDatabase {
+  exec(sql: string): void;
+  prepare(sql: string): IPreparedStatement;
+  transaction<T>(fn: () => T): T;
+  close(): void;
+  runMigrations(): void;
+}
+
+export interface IPreparedStatement {
+  run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint };
+  get(...params: unknown[]): Record<string, unknown> | undefined;
+  all(...params: unknown[]): Array<Record<string, unknown>>;
+}
+
+export class SQLiteDatabase implements IDatabase {
+  private db: DatabaseSync;
+  private readonly dbPath: string;
+
+  constructor(dbPath: string = ':memory:') {
+    this.dbPath = dbPath;
+    if (dbPath !== ':memory:') {
+      const dir = path.dirname(dbPath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+    }
+    this.db = new DatabaseSync(dbPath);
+    this.configurePragmas();
+  }
+
+  private configurePragmas(): void {
+    if (this.dbPath !== ':memory:') {
+      this.db.exec('PRAGMA journal_mode = WAL;');
+    }
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA busy_timeout = 5000;');
+  }
+
+  exec(sql: string): void {
+    this.db.exec(sql);
+  }
+
+  prepare(sql: string): IPreparedStatement {
+    const stmt = this.db.prepare(sql);
+    return {
+      run: (...params: unknown[]) => {
+        const info = stmt.run(...(params as any));
+        return {
+          changes: info.changes,
+          lastInsertRowid: info.lastInsertRowid
+        };
+      },
+      get: (...params: unknown[]) => {
+        return stmt.get(...(params as any)) as Record<string, unknown> | undefined;
+      },
+      all: (...params: unknown[]) => {
+        return stmt.all(...(params as any)) as Array<Record<string, unknown>>;
+      }
+    };
+  }
+
+  transaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE TRANSACTION;');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT;');
+      return result;
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  runMigrations(): void {
+    // 1. Ensure migrations tracking table exists
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at INTEGER NOT NULL
+      );
+    `);
+
+    // 2. Check if initial schema (v1) is applied
+    const row = this.prepare('SELECT version FROM schema_migrations WHERE version = 1;').get();
+    if (!row) {
+      // Find schema.sql file
+      const possiblePaths = [
+        path.join(__dirname, 'schema.sql'),
+        path.join(__dirname, '..', '..', 'src', 'db', 'schema.sql'),
+        path.join(process.cwd(), 'src', 'db', 'schema.sql'),
+        path.join(process.cwd(), 'dist', 'src', 'db', 'schema.sql'),
+        path.join(process.cwd(), 'dist', 'db', 'schema.sql')
+      ];
+
+      let schemaSql = '';
+      for (const p of possiblePaths) {
+        if (fs.existsSync(p)) {
+          schemaSql = fs.readFileSync(p, 'utf-8');
+          break;
+        }
+      }
+
+      if (!schemaSql) {
+        throw new Error('PAMC Schema migration file schema.sql could not be found');
+      }
+
+      this.transaction(() => {
+        this.db.exec(schemaSql);
+        this.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);')
+          .run(1, '001_initial_schema', Date.now());
+      });
+    }
+  }
+}

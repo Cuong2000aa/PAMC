@@ -1,0 +1,669 @@
+/**
+ * PAMC Domain Repositories
+ * Clean data access layer implementing atomic operations, leases, and locking
+ */
+
+import { randomUUID } from 'node:crypto';
+import type { IDatabase } from './database.js';
+import type {
+  Project,
+  Task,
+  Agent,
+  QualityCheckResult,
+  WorkspaceLock,
+  WorkflowInstance,
+  AuditLog,
+  TaskStatus,
+  TaskLogEntry,
+  FunctionalRole,
+  TechnicalSpecialization
+} from '../core/types.js';
+
+export class ProjectRepository {
+  constructor(private db: IDatabase) {}
+
+  create(project: Omit<Project, 'id' | 'createdAt' | 'updatedAt'>): Project {
+    const id = randomUUID();
+    const now = Date.now();
+    const fullProject: Project = {
+      ...project,
+      id,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    this.db.prepare(`
+      INSERT INTO projects (id, name, slug, description, repo_path, default_branch, quality_policy, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+    `).run(
+      fullProject.id,
+      fullProject.name,
+      fullProject.slug,
+      fullProject.description,
+      fullProject.repoPath,
+      fullProject.defaultBranch,
+      JSON.stringify(fullProject.qualityPolicy),
+      fullProject.createdAt,
+      fullProject.updatedAt
+    );
+
+    return fullProject;
+  }
+
+  findById(id: string): Project | undefined {
+    const row = this.db.prepare('SELECT * FROM projects WHERE id = ?;').get(id);
+    return row ? this.mapRowToProject(row) : undefined;
+  }
+
+  findBySlug(slug: string): Project | undefined {
+    const row = this.db.prepare('SELECT * FROM projects WHERE slug = ?;').get(slug);
+    return row ? this.mapRowToProject(row) : undefined;
+  }
+
+  list(): Project[] {
+    const rows = this.db.prepare('SELECT * FROM projects ORDER BY created_at DESC;').all();
+    return rows.map((r) => this.mapRowToProject(r));
+  }
+
+  private mapRowToProject(row: Record<string, unknown>): Project {
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      slug: String(row.slug),
+      description: String(row.description || ''),
+      repoPath: String(row.repo_path),
+      defaultBranch: String(row.default_branch),
+      qualityPolicy: JSON.parse(String(row.quality_policy || '{}')),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at)
+    };
+  }
+}
+
+export class TaskRepository {
+  constructor(private db: IDatabase) {}
+
+  create(task: Omit<Task, 'id' | 'createdAt' | 'updatedAt' | 'executionLogs'>): Task {
+    const id = randomUUID();
+    const now = Date.now();
+    const fullTask: Task = {
+      ...task,
+      id,
+      executionLogs: [],
+      createdAt: now,
+      updatedAt: now
+    };
+
+    this.db.prepare(`
+      INSERT INTO tasks (
+        id, project_id, title, description, status, priority, risk_level,
+        required_role, required_specialization, assigned_agent_id, lease_token,
+        lease_expires_at, dependencies, acceptance_criteria, files_affected,
+        git_branch, workspace_path, execution_logs, resolution_summary, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    `).run(
+      fullTask.id,
+      fullTask.projectId,
+      fullTask.title,
+      fullTask.description,
+      fullTask.status,
+      fullTask.priority,
+      fullTask.riskLevel,
+      fullTask.requiredRole,
+      fullTask.requiredSpecialization,
+      fullTask.assignedAgentId || null,
+      fullTask.leaseToken || null,
+      fullTask.leaseExpiresAt || null,
+      JSON.stringify(fullTask.dependencies),
+      JSON.stringify(fullTask.acceptanceCriteria),
+      JSON.stringify(fullTask.filesAffected),
+      fullTask.gitBranch || null,
+      fullTask.workspacePath || null,
+      JSON.stringify(fullTask.executionLogs),
+      fullTask.resolutionSummary || null,
+      fullTask.createdAt,
+      fullTask.updatedAt
+    );
+
+    return fullTask;
+  }
+
+  findById(id: string): Task | undefined {
+    const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?;').get(id);
+    return row ? this.mapRowToTask(row) : undefined;
+  }
+
+  list(filters?: { projectId?: string; status?: TaskStatus }): Task[] {
+    let sql = 'SELECT * FROM tasks WHERE 1=1';
+    const params: unknown[] = [];
+
+    if (filters?.projectId) {
+      sql += ' AND project_id = ?';
+      params.push(filters.projectId);
+    }
+    if (filters?.status) {
+      sql += ' AND status = ?';
+      params.push(filters.status);
+    }
+    sql += ' ORDER BY created_at DESC;';
+
+    const rows = this.db.prepare(sql).all(...params);
+    return rows.map((r) => this.mapRowToTask(r));
+  }
+
+  /**
+   * Atomic Lease Claiming: Guarantees single-agent ownership with expiration
+   */
+  claimTaskAtomic(
+    taskId: string,
+    agentId: string,
+    leaseDurationMs: number = 300_000
+  ): { success: boolean; leaseToken?: string; task?: Task } {
+    return this.db.transaction(() => {
+      const now = Date.now();
+      const expiresAt = now + leaseDurationMs;
+      const token = randomUUID();
+
+      // Only allow claiming if task is in READY or BACKLOG, or if existing lease has expired
+      const result = this.db.prepare(`
+        UPDATE tasks
+        SET status = 'ASSIGNED',
+            assigned_agent_id = ?,
+            lease_token = ?,
+            lease_expires_at = ?,
+            updated_at = ?
+        WHERE id = ?
+          AND (
+            status IN ('BACKLOG', 'READY')
+            OR (lease_expires_at IS NOT NULL AND lease_expires_at < ?)
+          );
+      `).run(agentId, token, expiresAt, now, taskId, now);
+
+      if (result.changes === 0) {
+        return { success: false };
+      }
+
+      const updated = this.findById(taskId);
+      return {
+        success: true,
+        leaseToken: token,
+        task: updated
+      };
+    });
+  }
+
+  renewLease(taskId: string, leaseToken: string, extensionMs: number = 300_000): boolean {
+    const now = Date.now();
+    const expiresAt = now + extensionMs;
+
+    const result = this.db.prepare(`
+      UPDATE tasks
+      SET lease_expires_at = ?, updated_at = ?
+      WHERE id = ? AND lease_token = ? AND lease_expires_at > ?;
+    `).run(expiresAt, now, taskId, leaseToken, now);
+
+    return result.changes > 0;
+  }
+
+  updateStatus(
+    taskId: string,
+    status: TaskStatus,
+    resolutionSummary?: string,
+    leaseTokenCheck?: string
+  ): boolean {
+    const now = Date.now();
+    let sql = 'UPDATE tasks SET status = ?, updated_at = ?';
+    const params: unknown[] = [status, now];
+
+    if (resolutionSummary !== undefined) {
+      sql += ', resolution_summary = ?';
+      params.push(resolutionSummary);
+    }
+
+    if (['DONE', 'VERIFIED', 'FAILED', 'CANCELLED'].includes(status)) {
+      sql += ', lease_token = NULL, lease_expires_at = NULL';
+    }
+
+    sql += ' WHERE id = ?';
+    params.push(taskId);
+
+    if (leaseTokenCheck) {
+      sql += ' AND lease_token = ?';
+      params.push(leaseTokenCheck);
+    }
+
+    const result = this.db.prepare(sql).run(...params);
+    return result.changes > 0;
+  }
+
+  appendLog(taskId: string, entry: TaskLogEntry): void {
+    const task = this.findById(taskId);
+    if (!task) return;
+
+    task.executionLogs.push(entry);
+    const now = Date.now();
+
+    this.db.prepare(`
+      UPDATE tasks
+      SET execution_logs = ?, updated_at = ?
+      WHERE id = ?;
+    `).run(JSON.stringify(task.executionLogs), now, taskId);
+  }
+
+  reclaimExpiredLeases(): number {
+    const now = Date.now();
+    const result = this.db.prepare(`
+      UPDATE tasks
+      SET status = 'READY',
+          assigned_agent_id = NULL,
+          lease_token = NULL,
+          lease_expires_at = NULL,
+          updated_at = ?
+      WHERE status IN ('ASSIGNED', 'IN_PROGRESS')
+        AND lease_expires_at IS NOT NULL
+        AND lease_expires_at < ?;
+    `).run(now, now);
+
+    return Number(result.changes);
+  }
+
+  private mapRowToTask(row: Record<string, unknown>): Task {
+    return {
+      id: String(row.id),
+      projectId: String(row.project_id),
+      title: String(row.title),
+      description: String(row.description || ''),
+      status: String(row.status) as TaskStatus,
+      priority: String(row.priority) as any,
+      riskLevel: String(row.risk_level) as any,
+      requiredRole: String(row.required_role) as FunctionalRole,
+      requiredSpecialization: String(row.required_specialization) as TechnicalSpecialization,
+      assignedAgentId: row.assigned_agent_id ? String(row.assigned_agent_id) : null,
+      leaseToken: row.lease_token ? String(row.lease_token) : null,
+      leaseExpiresAt: row.lease_expires_at ? Number(row.lease_expires_at) : null,
+      dependencies: JSON.parse(String(row.dependencies || '[]')),
+      acceptanceCriteria: JSON.parse(String(row.acceptance_criteria || '[]')),
+      filesAffected: JSON.parse(String(row.files_affected || '[]')),
+      gitBranch: row.git_branch ? String(row.git_branch) : null,
+      workspacePath: row.workspace_path ? String(row.workspace_path) : null,
+      executionLogs: JSON.parse(String(row.execution_logs || '[]')),
+      resolutionSummary: row.resolution_summary ? String(row.resolution_summary) : null,
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at)
+    };
+  }
+}
+
+export class AgentRepository {
+  constructor(private db: IDatabase) {}
+
+  register(agent: Omit<Agent, 'createdAt' | 'updatedAt'>): Agent {
+    const now = Date.now();
+    const fullAgent: Agent = {
+      ...agent,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    this.db.prepare(`
+      INSERT INTO agents (
+        id, name, provider, runtime, ide_association, role,
+        specializations, capabilities, status, permission_policy,
+        last_heartbeat, current_task_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        provider = excluded.provider,
+        runtime = excluded.runtime,
+        ide_association = excluded.ide_association,
+        role = excluded.role,
+        specializations = excluded.specializations,
+        capabilities = excluded.capabilities,
+        status = excluded.status,
+        permission_policy = excluded.permission_policy,
+        last_heartbeat = excluded.last_heartbeat,
+        updated_at = excluded.updated_at;
+    `).run(
+      fullAgent.id,
+      fullAgent.name,
+      fullAgent.provider,
+      fullAgent.runtime,
+      fullAgent.ideAssociation,
+      fullAgent.role,
+      JSON.stringify(fullAgent.specializations),
+      JSON.stringify(fullAgent.capabilities),
+      fullAgent.status,
+      fullAgent.permissionPolicy,
+      fullAgent.lastHeartbeat,
+      fullAgent.currentTaskId || null,
+      fullAgent.createdAt,
+      fullAgent.updatedAt
+    );
+
+    return fullAgent;
+  }
+
+  findById(id: string): Agent | undefined {
+    const row = this.db.prepare('SELECT * FROM agents WHERE id = ?;').get(id);
+    return row ? this.mapRowToAgent(row) : undefined;
+  }
+
+  list(): Agent[] {
+    const rows = this.db.prepare('SELECT * FROM agents ORDER BY name ASC;').all();
+    return rows.map((r) => this.mapRowToAgent(r));
+  }
+
+  recordHeartbeat(agentId: string, currentTaskId?: string | null): boolean {
+    const now = Date.now();
+    const result = this.db.prepare(`
+      UPDATE agents
+      SET last_heartbeat = ?, current_task_id = ?, status = 'IDLE', updated_at = ?
+      WHERE id = ?;
+    `).run(now, currentTaskId || null, now, agentId);
+
+    return result.changes > 0;
+  }
+
+  updateStatus(agentId: string, status: Agent['status'], currentTaskId?: string | null): boolean {
+    const now = Date.now();
+    const result = this.db.prepare(`
+      UPDATE agents
+      SET status = ?, current_task_id = ?, updated_at = ?
+      WHERE id = ?;
+    `).run(status, currentTaskId !== undefined ? currentTaskId : null, now, agentId);
+
+    return result.changes > 0;
+  }
+
+  markStaleAgentsOffline(staleThresholdMs: number = 60_000): number {
+    const now = Date.now();
+    const staleTime = now - staleThresholdMs;
+
+    const result = this.db.prepare(`
+      UPDATE agents
+      SET status = 'OFFLINE', updated_at = ?
+      WHERE status != 'OFFLINE' AND last_heartbeat < ?;
+    `).run(now, staleTime);
+
+    return Number(result.changes);
+  }
+
+  private mapRowToAgent(row: Record<string, unknown>): Agent {
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      provider: String(row.provider) as any,
+      runtime: String(row.runtime) as any,
+      ideAssociation: String(row.ide_association) as any,
+      role: String(row.role) as FunctionalRole,
+      specializations: JSON.parse(String(row.specializations || '[]')),
+      capabilities: JSON.parse(String(row.capabilities || '[]')),
+      status: String(row.status) as any,
+      permissionPolicy: String(row.permission_policy),
+      lastHeartbeat: Number(row.last_heartbeat),
+      currentTaskId: row.current_task_id ? String(row.current_task_id) : null,
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at)
+    };
+  }
+}
+
+export class WorkspaceLockRepository {
+  constructor(private db: IDatabase) {}
+
+  acquireLock(
+    filePath: string,
+    agentId: string,
+    taskId: string,
+    projectId: string,
+    ttlMs: number = 120_000
+  ): { success: boolean; holderAgentId?: string; expiresAt?: number } {
+    return this.db.transaction(() => {
+      const now = Date.now();
+      const expiresAt = now + ttlMs;
+
+      // Check existing lock
+      const existing = this.db.prepare('SELECT * FROM workspace_locks WHERE file_path = ?;').get(filePath);
+
+      if (existing) {
+        const existingExpires = Number(existing.expires_at);
+        const existingHolder = String(existing.agent_id);
+
+        if (existingExpires > now && existingHolder !== agentId) {
+          // Locked by another agent!
+          return {
+            success: false,
+            holderAgentId: existingHolder,
+            expiresAt: existingExpires
+          };
+        }
+      }
+
+      // Insert or replace lock
+      this.db.prepare(`
+        INSERT INTO workspace_locks (file_path, agent_id, task_id, project_id, acquired_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(file_path) DO UPDATE SET
+          agent_id = excluded.agent_id,
+          task_id = excluded.task_id,
+          project_id = excluded.project_id,
+          acquired_at = excluded.acquired_at,
+          expires_at = excluded.expires_at;
+      `).run(filePath, agentId, taskId, projectId, now, expiresAt);
+
+      return {
+        success: true,
+        holderAgentId: agentId,
+        expiresAt
+      };
+    });
+  }
+
+  releaseLock(filePath: string, agentId: string): boolean {
+    const result = this.db.prepare(`
+      DELETE FROM workspace_locks WHERE file_path = ? AND agent_id = ?;
+    `).run(filePath, agentId);
+
+    return result.changes > 0;
+  }
+
+  releaseAllForTask(taskId: string): number {
+    const result = this.db.prepare('DELETE FROM workspace_locks WHERE task_id = ?;').run(taskId);
+    return Number(result.changes);
+  }
+
+  getLock(filePath: string): WorkspaceLock | undefined {
+    const row = this.db.prepare('SELECT * FROM workspace_locks WHERE file_path = ?;').get(filePath);
+    if (!row) return undefined;
+
+    return {
+      filePath: String(row.file_path),
+      agentId: String(row.agent_id),
+      taskId: String(row.task_id),
+      projectId: String(row.project_id),
+      acquiredAt: Number(row.acquired_at),
+      expiresAt: Number(row.expires_at)
+    };
+  }
+
+  listActive(): WorkspaceLock[] {
+    const now = Date.now();
+    const rows = this.db.prepare('SELECT * FROM workspace_locks WHERE expires_at > ?;').all(now);
+    return rows.map((r) => ({
+      filePath: String(r.file_path),
+      agentId: String(r.agent_id),
+      taskId: String(r.task_id),
+      projectId: String(r.project_id),
+      acquiredAt: Number(r.acquired_at),
+      expiresAt: Number(r.expires_at)
+    }));
+  }
+
+  pruneExpired(): number {
+    const now = Date.now();
+    const result = this.db.prepare('DELETE FROM workspace_locks WHERE expires_at < ?;').run(now);
+    return Number(result.changes);
+  }
+}
+
+export class QualityRepository {
+  constructor(private db: IDatabase) {}
+
+  recordCheck(check: Omit<QualityCheckResult, 'id' | 'executedAt'>): QualityCheckResult {
+    const id = randomUUID();
+    const now = Date.now();
+    const fullCheck: QualityCheckResult = {
+      ...check,
+      id,
+      executedAt: now
+    };
+
+    this.db.prepare(`
+      INSERT INTO quality_checks (
+        id, task_id, project_id, commit_sha, check_type,
+        status, command, exit_code, output_summary, evidence_path, executed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    `).run(
+      fullCheck.id,
+      fullCheck.taskId,
+      fullCheck.projectId,
+      fullCheck.commitSha,
+      fullCheck.checkType,
+      fullCheck.status,
+      fullCheck.command || null,
+      fullCheck.exitCode,
+      fullCheck.outputSummary,
+      fullCheck.evidencePath || null,
+      fullCheck.executedAt
+    );
+
+    return fullCheck;
+  }
+
+  listByTask(taskId: string): QualityCheckResult[] {
+    const rows = this.db.prepare('SELECT * FROM quality_checks WHERE task_id = ? ORDER BY executed_at DESC;').all(taskId);
+    return rows.map((r) => ({
+      id: String(r.id),
+      taskId: String(r.task_id),
+      projectId: String(r.project_id),
+      commitSha: String(r.commit_sha),
+      checkType: String(r.check_type) as any,
+      status: String(r.status) as any,
+      command: r.command ? String(r.command) : undefined,
+      exitCode: Number(r.exit_code),
+      outputSummary: String(r.output_summary),
+      evidencePath: r.evidence_path ? String(r.evidence_path) : undefined,
+      executedAt: Number(r.executed_at)
+    }));
+  }
+}
+
+export class AuditRepository {
+  constructor(private db: IDatabase) {}
+
+  log(actorId: string, actorType: 'USER' | 'AGENT' | 'SYSTEM', action: string, resource: string, resourceId: string, details: Record<string, unknown>): void {
+    const id = randomUUID();
+    const now = Date.now();
+
+    this.db.prepare(`
+      INSERT INTO audit_logs (id, actor_id, actor_type, action, resource, resource_id, details, timestamp)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+    `).run(id, actorId, actorType, action, resource, resourceId, JSON.stringify(details), now);
+  }
+
+  list(limit: number = 100): AuditLog[] {
+    const rows = this.db.prepare('SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT ?;').all(limit);
+    return rows.map((r) => ({
+      id: String(r.id),
+      actorId: String(r.actor_id),
+      actorType: String(r.actor_type) as any,
+      action: String(r.action),
+      resource: String(r.resource),
+      resourceId: String(r.resource_id),
+      details: JSON.parse(String(r.details || '{}')),
+      timestamp: Number(r.timestamp)
+    }));
+  }
+}
+
+export class WorkflowRepository {
+  constructor(private db: IDatabase) {}
+
+  create(wf: Omit<WorkflowInstance, 'id' | 'createdAt' | 'updatedAt'>): WorkflowInstance {
+    const id = randomUUID();
+    const now = Date.now();
+    const instance: WorkflowInstance = {
+      ...wf,
+      id,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    this.db.prepare(`
+      INSERT INTO workflow_instances (id, project_id, name, status, current_step_index, steps, context, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+    `).run(
+      instance.id,
+      instance.projectId,
+      instance.name,
+      instance.status,
+      instance.currentStepIndex,
+      JSON.stringify(instance.steps),
+      JSON.stringify(instance.context),
+      instance.createdAt,
+      instance.updatedAt
+    );
+
+    return instance;
+  }
+
+  findById(id: string): WorkflowInstance | undefined {
+    const row = this.db.prepare('SELECT * FROM workflow_instances WHERE id = ?;').get(id);
+    if (!row) return undefined;
+
+    return {
+      id: String(row.id),
+      projectId: String(row.project_id),
+      name: String(row.name),
+      status: String(row.status) as any,
+      currentStepIndex: Number(row.current_step_index),
+      steps: JSON.parse(String(row.steps || '[]')),
+      context: JSON.parse(String(row.context || '{}')),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at)
+    };
+  }
+
+  update(wf: WorkflowInstance): boolean {
+    const now = Date.now();
+    const result = this.db.prepare(`
+      UPDATE workflow_instances
+      SET status = ?, current_step_index = ?, steps = ?, context = ?, updated_at = ?
+      WHERE id = ?;
+    `).run(
+      wf.status,
+      wf.currentStepIndex,
+      JSON.stringify(wf.steps),
+      JSON.stringify(wf.context),
+      now,
+      wf.id
+    );
+
+    return result.changes > 0;
+  }
+
+  list(): WorkflowInstance[] {
+    const rows = this.db.prepare('SELECT * FROM workflow_instances ORDER BY created_at DESC;').all();
+    return rows.map((r) => ({
+      id: String(r.id),
+      projectId: String(r.project_id),
+      name: String(r.name),
+      status: String(r.status) as any,
+      currentStepIndex: Number(r.current_step_index),
+      steps: JSON.parse(String(r.steps || '[]')),
+      context: JSON.parse(String(r.context || '{}')),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at)
+    }));
+  }
+}

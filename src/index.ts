@@ -1,0 +1,160 @@
+/**
+ * PAMC (Personal AI Mission Control) — Main Application Entry Point
+ * Orchestrates database initialization, migrations, domain services, and local web server.
+ */
+
+import * as path from 'node:path';
+import * as fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { SQLiteDatabase } from './db/database.js';
+import { PamcServer } from './api/server.js';
+import type { Agent, Project } from './core/types.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export async function bootstrapServer(customDbPath?: string, customPort?: number) {
+  const port = customPort ?? parseInt(process.env.PAMC_PORT || '3000', 10);
+  const host = process.env.PAMC_HOST || '127.0.0.1';
+  const dbPath = customDbPath ?? process.env.PAMC_DB_PATH ?? path.join(process.cwd(), 'data', 'pamc.db');
+
+  // Resolve web UI directory
+  const possibleWebDirs = [
+    path.join(__dirname, 'web'),
+    path.join(__dirname, '..', 'src', 'web'),
+    path.join(process.cwd(), 'dist', 'web'),
+    path.join(process.cwd(), 'src', 'web')
+  ];
+  let staticDir: string | undefined;
+  for (const dir of possibleWebDirs) {
+    if (fs.existsSync(dir) && fs.existsSync(path.join(dir, 'index.html'))) {
+      staticDir = dir;
+      break;
+    }
+  }
+
+  // 1. Initialize persistent SQLite database
+  const db = new SQLiteDatabase(dbPath);
+
+  // 2. Execute schema migrations
+  db.runMigrations();
+
+  // 3. Create PAMC server instance
+  const server = new PamcServer(db, { port, host, staticDir });
+
+  // 4. Seed default project if empty
+  const existingProjects = server.projectRepo.list();
+  if (existingProjects.length === 0) {
+    server.projectRepo.create({
+      name: 'PAMC Core (Local Workspace)',
+      slug: 'pamc-core',
+      description: 'Default personal development mission control workspace',
+      repoPath: process.cwd(),
+      defaultBranch: 'main',
+      qualityPolicy: {
+        requireLintPass: true,
+        requireTypecheckPass: true,
+        requireUnitTestPass: true,
+        requireSecretScanPass: true,
+        requireDiffInspectionPass: true,
+        requireHumanSignoffOnHighRisk: true
+      }
+    });
+  }
+
+  // 5. Seed default standard agents if empty
+  const existingAgents = server.agentRepo.list();
+  if (existingAgents.length === 0) {
+    const defaultAgents: Array<Omit<Agent, 'createdAt' | 'updatedAt'>> = [
+      {
+        id: 'agent-antigravity',
+        name: 'Antigravity Autonomous ACP Agent',
+        provider: 'antigravity',
+        runtime: 'acp',
+        ideAssociation: 'antigravity',
+        role: 'ARCHITECT',
+        specializations: ['NODEJS', 'TYPESCRIPT', 'SYSTEMS'],
+        capabilities: ['ACP_PROTOCOL', 'SESSION_CONTROL', 'WORKSPACE_ACCESS', 'TOOL_CALLS'],
+        status: 'IDLE',
+        permissionPolicy: 'READ_WRITE_ALLOWED',
+        lastHeartbeat: Date.now()
+      },
+      {
+        id: 'agent-cursor',
+        name: 'Cursor Native MCP Agent',
+        provider: 'cursor',
+        runtime: 'mcp',
+        ideAssociation: 'cursor',
+        role: 'FRONTEND_DEV',
+        specializations: ['REACT', 'TYPESCRIPT', 'NODEJS'],
+        capabilities: ['MCP_SERVER', 'WORKSPACE_ACCESS', 'TOOL_CALLS'],
+        status: 'IDLE',
+        permissionPolicy: 'READ_WRITE_ALLOWED',
+        lastHeartbeat: Date.now()
+      },
+      {
+        id: 'agent-claude',
+        name: 'Claude Code CLI Agent',
+        provider: 'claude_code',
+        runtime: 'cli',
+        ideAssociation: 'claude',
+        role: 'QA_ENG',
+        specializations: ['NODEJS', 'PYTHON', 'SYSTEMS'],
+        capabilities: ['CLI_PROCESS', 'TERMINAL_STREAM', 'EXECUTE_COMMAND'],
+        status: 'IDLE',
+        permissionPolicy: 'READ_WRITE_ALLOWED',
+        lastHeartbeat: Date.now()
+      }
+    ];
+
+    for (const ag of defaultAgents) {
+      server.agentRepo.register(ag);
+    }
+  }
+
+  return { server, db, port, host, dbPath, staticDir };
+}
+
+// Run server directly when executed as main module
+if (process.argv[1] && (process.argv[1].endsWith('dist/index.js') || process.argv[1].endsWith('src/index.ts'))) {
+  bootstrapServer()
+    .then(async ({ server, db, port, host, dbPath, staticDir }) => {
+      await server.start();
+
+      console.log('╔══════════════════════════════════════════════════════════════════════╗');
+      console.log('║               PAMC — PERSONAL AI MISSION CONTROL                     ║');
+      console.log('║                 Central AI Engineering Control Plane                 ║');
+      console.log('╠══════════════════════════════════════════════════════════════════════╣');
+      console.log(`║  Web Control Plane:   http://${host}:${port}                       ║`);
+      console.log(`║  Realtime WebSocket:  ws://${host}:${port}/ws                      ║`);
+      console.log(`║  Local SQLite DB:     ${dbPath.padEnd(46)} ║`);
+      console.log(`║  Static Web Assets:   ${(staticDir || 'embedded').padEnd(46)} ║`);
+      console.log('╠══════════════════════════════════════════════════════════════════════╣');
+      console.log('║  Connected IDE Integrations:                                         ║');
+      console.log('║    • Cursor:        Native MCP Server + Workspace Sync               ║');
+      console.log('║    • Antigravity:   Native ACP Protocol Stream (Active)              ║');
+      console.log('║    • Claude Code:   CLI Process Subsystem                            ║');
+      console.log('╚══════════════════════════════════════════════════════════════════════╝');
+      console.log('PAMC is ready and listening for agent operations.');
+
+      const handleShutdown = async (signal: string) => {
+        console.log(`\nReceived ${signal}. Gracefully stopping PAMC server...`);
+        try {
+          await server.stop();
+          db.close();
+          console.log('PAMC shutdown complete.');
+          process.exit(0);
+        } catch (err) {
+          console.error('Error during shutdown:', err);
+          process.exit(1);
+        }
+      };
+
+      process.on('SIGINT', () => handleShutdown('SIGINT'));
+      process.on('SIGTERM', () => handleShutdown('SIGTERM'));
+    })
+    .catch((err) => {
+      console.error('Fatal initialization error:', err);
+      process.exit(1);
+    });
+}

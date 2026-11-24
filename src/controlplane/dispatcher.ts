@@ -1,0 +1,163 @@
+/**
+ * PAMC Task Dispatcher
+ * Hybrid Push + Pull task scheduling with atomic execution leases and expiration recovery
+ */
+
+import type { TaskRepository, AgentRepository } from '../db/repositories.js';
+import type { Task, Agent } from '../core/types.js';
+import { eventBus } from '../core/event-bus.js';
+
+export interface DispatchResult {
+  success: boolean;
+  taskId?: string;
+  leaseToken?: string;
+  error?: string;
+  task?: Task;
+}
+
+export class TaskDispatcher {
+  constructor(
+    private taskRepo: TaskRepository,
+    private agentRepo: AgentRepository
+  ) {}
+
+  /**
+   * PUSH DISPATCH: Control plane designates an agent to execute a task
+   */
+  pushTask(taskId: string, agentId: string, leaseDurationMs: number = 300_000): DispatchResult {
+    const task = this.taskRepo.findById(taskId);
+    if (!task) {
+      return { success: false, error: `Task ${taskId} not found` };
+    }
+
+    const agent = this.agentRepo.findById(agentId);
+    if (!agent) {
+      return { success: false, error: `Agent ${agentId} not found` };
+    }
+
+    if (agent.status === 'OFFLINE' || agent.status === 'ERROR') {
+      return { success: false, error: `Agent ${agentId} is not available (status: ${agent.status})` };
+    }
+
+    // Verify role & specialization match
+    const roleMatch = agent.role === task.requiredRole;
+    const specMatch = agent.specializations.includes(task.requiredSpecialization);
+    if (!roleMatch || !specMatch) {
+      return {
+        success: false,
+        error: `Agent ${agent.name} does not match required role (${task.requiredRole}) or specialization (${task.requiredSpecialization})`
+      };
+    }
+
+    // Atomic claim with lease
+    const claim = this.taskRepo.claimTaskAtomic(taskId, agentId, leaseDurationMs);
+    if (!claim.success) {
+      return { success: false, error: 'Task is currently leased or not in a dispatchable state' };
+    }
+
+    // Update agent status to BUSY
+    this.agentRepo.updateStatus(agentId, 'BUSY', taskId);
+
+    eventBus.publish('task.assigned', {
+      taskId,
+      agentId,
+      dispatchMode: 'PUSH',
+      leaseToken: claim.leaseToken
+    });
+
+    return {
+      success: true,
+      taskId,
+      leaseToken: claim.leaseToken,
+      task: claim.task
+    };
+  }
+
+  /**
+   * PULL DISPATCH: An active agent requests work matching its capabilities
+   */
+  pullTask(agentId: string, leaseDurationMs: number = 300_000): DispatchResult {
+    const agent = this.agentRepo.findById(agentId);
+    if (!agent) {
+      return { success: false, error: `Agent ${agentId} not found` };
+    }
+
+    if (agent.status === 'OFFLINE' || agent.status === 'ERROR') {
+      return { success: false, error: `Agent is not active` };
+    }
+
+    // Find all READY tasks
+    const readyTasks = this.taskRepo.list({ status: 'READY' });
+
+    // Filter by agent's role and specializations
+    const eligibleTasks = readyTasks.filter((t) => {
+      const roleMatch = t.requiredRole === agent.role;
+      const specMatch = agent.specializations.includes(t.requiredSpecialization);
+      return roleMatch && specMatch;
+    });
+
+    if (eligibleTasks.length === 0) {
+      return { success: false, error: 'No eligible tasks in READY state' };
+    }
+
+    // Sort by priority (CRITICAL > HIGH > MEDIUM > LOW) and oldest first
+    const priorityWeight: Record<string, number> = {
+      CRITICAL: 4,
+      HIGH: 3,
+      MEDIUM: 2,
+      LOW: 1
+    };
+
+    eligibleTasks.sort((a, b) => {
+      const pDiff = (priorityWeight[b.priority] || 0) - (priorityWeight[a.priority] || 0);
+      if (pDiff !== 0) return pDiff;
+      return a.createdAt - b.createdAt;
+    });
+
+    // Attempt atomic claim on the best task candidate
+    for (const candidate of eligibleTasks) {
+      const claim = this.taskRepo.claimTaskAtomic(candidate.id, agentId, leaseDurationMs);
+      if (claim.success) {
+        this.agentRepo.updateStatus(agentId, 'BUSY', candidate.id);
+
+        eventBus.publish('task.assigned', {
+          taskId: candidate.id,
+          agentId,
+          dispatchMode: 'PULL',
+          leaseToken: claim.leaseToken
+        });
+
+        return {
+          success: true,
+          taskId: candidate.id,
+          leaseToken: claim.leaseToken,
+          task: claim.task
+        };
+      }
+    }
+
+    return { success: false, error: 'All candidate tasks were claimed concurrently' };
+  }
+
+  renewLease(taskId: string, leaseToken: string, extensionMs: number = 300_000): boolean {
+    const renewed = this.taskRepo.renewLease(taskId, leaseToken, extensionMs);
+    if (renewed) {
+      eventBus.publish('task.leased', { taskId, leaseToken, extensionMs });
+    }
+    return renewed;
+  }
+
+  /**
+   * Background Reaper: Recovers tasks whose leases have expired
+   */
+  reapExpiredLeases(): number {
+    const reclaimedCount = this.taskRepo.reclaimExpiredLeases();
+    if (reclaimedCount > 0) {
+      eventBus.publish('task.reclaimed', {
+        reclaimedCount,
+        timestamp: Date.now()
+      });
+    }
+    return reclaimedCount;
+  }
+}

@@ -1,0 +1,934 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PAMC — Personal AI Mission Control</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: { 50: '#f0f9ff', 500: '#0284c7', 600: '#0369a1', 900: '#0c4a6e' },
+            slate: { 850: '#151e2e', 900: '#0f172a', 950: '#020617' }
+          }
+        }
+      }
+    }
+  </script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <style>
+    /* Custom scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(156, 163, 175, 0.4); border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(156, 163, 175, 0.6); }
+    .nav-item.active { background-color: rgba(2, 132, 199, 0.15); color: #38bdf8; border-right: 3px solid #38bdf8; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans antialiased selection:bg-brand-500 selection:text-white">
+
+  <!-- TOP HEADER -->
+  <header class="h-14 border-b border-slate-800 bg-slate-900/90 backdrop-blur px-4 flex items-center justify-between sticky top-0 z-50">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-lg bg-gradient-to-tr from-brand-600 to-indigo-500 flex items-center justify-center font-bold text-white shadow-lg shadow-brand-500/20">
+        <i class="fa-solid fa-satellite-dish text-sm"></i>
+      </div>
+      <div>
+        <span class="font-bold text-sm tracking-wide bg-gradient-to-r from-white to-slate-400 bg-clip-text text-transparent">PAMC</span>
+        <span class="text-xs text-slate-400 font-mono ml-2 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700">MISSION CONTROL</span>
+      </div>
+    </div>
+
+    <!-- System Status & Controls -->
+    <div class="flex items-center gap-4 text-xs font-mono">
+      <div id="ws-indicator" class="flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
+        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        <span id="ws-status-text">WEBSOCKET CONNECTED</span>
+      </div>
+
+      <button id="theme-toggle" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition">
+        <i class="fa-solid fa-moon text-sm"></i>
+      </button>
+
+      <div class="flex items-center gap-2 pl-2 border-l border-slate-800">
+        <div class="w-7 h-7 rounded-full bg-brand-600 flex items-center justify-center font-bold text-white text-xs">
+          A
+        </div>
+        <div class="text-left">
+          <div class="font-medium text-slate-200">Lead Architect</div>
+          <div class="text-[10px] text-brand-400">ADMIN (macOS)</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- MAIN APPLICATION SHELL -->
+  <div class="flex-1 flex overflow-hidden">
+
+    <!-- SIDEBAR NAVIGATION: 19 REQUIRED SCREENS -->
+    <aside class="w-64 border-r border-slate-800 bg-slate-900/60 flex flex-col flex-shrink-0 select-none">
+      <div class="p-3 text-[10px] font-bold text-slate-400 uppercase tracking-wider font-mono">Operations Control</div>
+      <nav class="flex-1 overflow-y-auto space-y-0.5 px-2 text-xs">
+        <!-- 1. Overview Dashboard -->
+        <a href="#overview" data-screen="overview" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition active">
+          <i class="fa-solid fa-gauge-high w-4 text-center"></i> <span>1. Overview Dashboard</span>
+        </a>
+        <!-- 2. Projects -->
+        <a href="#projects" data-screen="projects" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-folder-tree w-4 text-center"></i> <span>2. Projects</span>
+        </a>
+        <!-- 3. Project Detail -->
+        <a href="#project-detail" data-screen="project-detail" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-folder-open w-4 text-center"></i> <span>3. Project Detail</span>
+        </a>
+        <!-- 4. Task Board -->
+        <a href="#task-board" data-screen="task-board" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-table-columns w-4 text-center"></i> <span>4. Task Board</span>
+        </a>
+        <!-- 5. Task Detail -->
+        <a href="#task-detail" data-screen="task-detail" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-list-check w-4 text-center"></i> <span>5. Task Detail</span>
+        </a>
+        <!-- 6. Agent Management -->
+        <a href="#agents" data-screen="agents" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-robot w-4 text-center"></i> <span>6. Agent Management</span>
+        </a>
+        <!-- 7. Agent Monitor -->
+        <a href="#agent-monitor" data-screen="agent-monitor" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-heart-pulse w-4 text-center"></i> <span>7. Agent Monitor</span>
+        </a>
+        <!-- 8. Workflow Designer -->
+        <a href="#workflows" data-screen="workflows" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-diagram-project w-4 text-center"></i> <span>8. Workflow Designer</span>
+        </a>
+        <!-- 9. Execution Timeline -->
+        <a href="#timeline" data-screen="timeline" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-timeline w-4 text-center"></i> <span>9. Execution Timeline</span>
+        </a>
+        <!-- 10. Workspace Monitor -->
+        <a href="#workspace" data-screen="workspace" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-lock w-4 text-center"></i> <span>10. Workspace Monitor</span>
+        </a>
+        <!-- 11. Git Management -->
+        <a href="#git" data-screen="git" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-brands fa-git-alt w-4 text-center text-orange-400"></i> <span>11. Git Management</span>
+        </a>
+        <!-- 12. Pull/Merge Requests -->
+        <a href="#pull-requests" data-screen="pull-requests" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-code-pull-request w-4 text-center"></i> <span>12. Pull/Merge Requests</span>
+        </a>
+        <!-- 13. Quality Verification -->
+        <a href="#quality" data-screen="quality" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-shield-halved w-4 text-center text-emerald-400"></i> <span>13. Quality Verification</span>
+        </a>
+        <!-- 14. Review Center -->
+        <a href="#review" data-screen="review" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-user-check w-4 text-center"></i> <span>14. Review Center</span>
+        </a>
+        <!-- 15. Logs and Evidence -->
+        <a href="#evidence" data-screen="evidence" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-file-invoice w-4 text-center"></i> <span>15. Logs and Evidence</span>
+        </a>
+        <!-- 16. Database Policies -->
+        <a href="#db-policies" data-screen="db-policies" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-database w-4 text-center"></i> <span>16. Database Policies</span>
+        </a>
+        <!-- 17. Integrations -->
+        <a href="#integrations" data-screen="integrations" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-plug w-4 text-center"></i> <span>17. Integrations</span>
+        </a>
+        <!-- 18. Security & Permissions -->
+        <a href="#security" data-screen="security" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-key w-4 text-center"></i> <span>18. Security & Permissions</span>
+        </a>
+        <!-- 19. Settings -->
+        <a href="#settings" data-screen="settings" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
+          <i class="fa-solid fa-sliders w-4 text-center"></i> <span>19. Settings</span>
+        </a>
+      </nav>
+      <div class="p-3 border-t border-slate-800 text-[10px] text-slate-500 font-mono text-center">
+        PAMC Core v1.0.0-prod
+      </div>
+    </aside>
+
+    <!-- MAIN VIEW CONTAINER -->
+    <main id="main-content" class="flex-1 overflow-y-auto p-6 bg-slate-950">
+      <!-- DYNAMIC SCREEN INJECTION -->
+      <div id="screen-container" class="max-w-7xl mx-auto space-y-6">
+        <!-- Content will be rendered here dynamically based on route -->
+      </div>
+    </main>
+  </div>
+
+  <!-- MODAL CONTAINER -->
+  <div id="modal-container" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div id="modal-content" class="bg-slate-900 border border-slate-700 rounded-xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+      <!-- Modal dynamically populated -->
+    </div>
+  </div>
+
+  <!-- CLIENT-SIDE CONTROLLER SCRIPT -->
+  <script>
+    // State store
+    const state = {
+      currentScreen: 'overview',
+      projects: [],
+      tasks: [],
+      agents: [],
+      workflows: [],
+      locks: [],
+      gitStatus: null,
+      integrations: [],
+      auditLogs: []
+    };
+
+    // WebSocket connection
+    let ws;
+    function initWebSocket() {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/ws`;
+      ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        document.getElementById('ws-status-text').textContent = 'WEBSOCKET CONNECTED';
+        document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400';
+      };
+
+      ws.onmessage = (event) => {
+        const envelope = JSON.parse(event.data);
+        console.log('[PAMC WS Event]', envelope);
+        refreshData();
+      };
+
+      ws.onclose = () => {
+        document.getElementById('ws-status-text').textContent = 'DISCONNECTED (RETRYING)';
+        document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400';
+        setTimeout(initWebSocket, 3000);
+      };
+    }
+
+    // API Helper
+    async function api(path, options = {}) {
+      try {
+        const res = await fetch(path, {
+          headers: { 'Content-Type': 'application/json' },
+          ...options
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ error: res.statusText }));
+          throw new Error(err.error || res.statusText);
+        }
+        return await res.json();
+      } catch (err) {
+        console.error(`API Error on ${path}:`, err);
+        throw err;
+      }
+    }
+
+    // Refresh core state
+    async function refreshData() {
+      try {
+        const [projects, tasks, agents, workflows, locks, integrations] = await Promise.all([
+          api('/api/projects').catch(() => []),
+          api('/api/tasks').catch(() => []),
+          api('/api/agents').catch(() => []),
+          api('/api/workflows').catch(() => []),
+          api('/api/workspace/locks').catch(() => []),
+          api('/api/integrations').catch(() => [])
+        ]);
+        state.projects = projects;
+        state.tasks = tasks;
+        state.agents = agents;
+        state.workflows = workflows;
+        state.locks = locks;
+        state.integrations = integrations;
+        renderCurrentScreen();
+      } catch (e) {
+        console.error('Error refreshing state:', e);
+      }
+    }
+
+    // Navigation router
+    function navigate(screen) {
+      state.currentScreen = screen;
+      document.querySelectorAll('.nav-item').forEach(el => {
+        el.classList.toggle('active', el.dataset.screen === screen);
+      });
+      renderCurrentScreen();
+    }
+
+    // Render Router for 19 screens
+    function renderCurrentScreen() {
+      const c = document.getElementById('screen-container');
+      switch (state.currentScreen) {
+        case 'overview':
+          renderOverview(c);
+          break;
+        case 'projects':
+          renderProjects(c);
+          break;
+        case 'project-detail':
+          renderProjectDetail(c);
+          break;
+        case 'task-board':
+          renderTaskBoard(c);
+          break;
+        case 'task-detail':
+          renderTaskDetail(c);
+          break;
+        case 'agents':
+          renderAgents(c);
+          break;
+        case 'agent-monitor':
+          renderAgentMonitor(c);
+          break;
+        case 'workflows':
+          renderWorkflows(c);
+          break;
+        case 'timeline':
+          renderTimeline(c);
+          break;
+        case 'workspace':
+          renderWorkspace(c);
+          break;
+        case 'git':
+          renderGit(c);
+          break;
+        case 'pull-requests':
+          renderPullRequests(c);
+          break;
+        case 'quality':
+          renderQuality(c);
+          break;
+        case 'review':
+          renderReview(c);
+          break;
+        case 'evidence':
+          renderEvidence(c);
+          break;
+        case 'db-policies':
+          renderDbPolicies(c);
+          break;
+        case 'integrations':
+          renderIntegrations(c);
+          break;
+        case 'security':
+          renderSecurity(c);
+          break;
+        case 'settings':
+          renderSettings(c);
+          break;
+        default:
+          renderOverview(c);
+      }
+    }
+
+    // 1. OVERVIEW DASHBOARD
+    function renderOverview(c) {
+      const activeTasks = state.tasks.filter(t => t.status === 'IN_PROGRESS' || t.status === 'ASSIGNED');
+      const verifiedTasks = state.tasks.filter(t => t.status === 'VERIFIED' || t.status === 'DONE');
+      const blockedTasks = state.tasks.filter(t => t.status === 'BLOCKED' || t.status === 'FAILED');
+
+      c.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div>
+            <h1 class="text-2xl font-bold tracking-tight text-white">Engineering Mission Control</h1>
+            <p class="text-xs text-slate-400 mt-1">Autonomous multi-agent orchestration, quality gates, and git coordination plane</p>
+          </div>
+          <button onclick="openCreateTaskModal()" class="px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 font-medium text-xs text-white shadow-lg shadow-brand-500/20 transition flex items-center gap-2">
+            <i class="fa-solid fa-plus"></i> Create Task
+          </button>
+        </div>
+
+        <!-- Metric Cards -->
+        <div class="grid grid-cols-4 gap-4">
+          <div class="p-4 rounded-xl bg-slate-900 border border-slate-800">
+            <div class="flex items-center justify-between text-slate-400 text-xs">
+              <span>Active Agents</span>
+              <i class="fa-solid fa-robot text-brand-400"></i>
+            </div>
+            <div class="text-3xl font-bold mt-2 text-white">${state.agents.filter(a => a.status !== 'OFFLINE').length} <span class="text-xs text-slate-500 font-normal">/ ${state.agents.length}</span></div>
+            <div class="text-[10px] text-emerald-400 mt-1 font-mono">Cursor, Antigravity, Claude</div>
+          </div>
+          <div class="p-4 rounded-xl bg-slate-900 border border-slate-800">
+            <div class="flex items-center justify-between text-slate-400 text-xs">
+              <span>In-Progress Tasks</span>
+              <i class="fa-solid fa-spinner text-amber-400 animate-spin"></i>
+            </div>
+            <div class="text-3xl font-bold mt-2 text-white">${activeTasks.length}</div>
+            <div class="text-[10px] text-slate-400 mt-1 font-mono">${state.tasks.filter(t => t.status === 'READY').length} ready for dispatch</div>
+          </div>
+          <div class="p-4 rounded-xl bg-slate-900 border border-slate-800">
+            <div class="flex items-center justify-between text-slate-400 text-xs">
+              <span>Verified / Done</span>
+              <i class="fa-solid fa-shield-check text-emerald-400"></i>
+            </div>
+            <div class="text-3xl font-bold mt-2 text-white">${verifiedTasks.length}</div>
+            <div class="text-[10px] text-emerald-400 mt-1 font-mono">100% Quality Gate Verified</div>
+          </div>
+          <div class="p-4 rounded-xl bg-slate-900 border border-slate-800">
+            <div class="flex items-center justify-between text-slate-400 text-xs">
+              <span>Workspace Locks</span>
+              <i class="fa-solid fa-lock text-cyan-400"></i>
+            </div>
+            <div class="text-3xl font-bold mt-2 text-white">${state.locks.length}</div>
+            <div class="text-[10px] text-cyan-400 mt-1 font-mono">Collision Prevention Active</div>
+          </div>
+        </div>
+
+        <!-- Task & Integration Split -->
+        <div class="grid grid-cols-3 gap-6">
+          <div class="col-span-2 p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+            <div class="flex items-center justify-between">
+              <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300 font-mono">Recent Tasks</h2>
+              <a href="#task-board" onclick="navigate('task-board')" class="text-xs text-brand-400 hover:underline">View All &rarr;</a>
+            </div>
+            <div class="divide-y divide-slate-800/80">
+              ${state.tasks.length === 0 ? '<div class="text-xs text-slate-500 py-4 text-center">No tasks in backlog. Click "Create Task" to begin.</div>' : ''}
+              ${state.tasks.slice(0, 5).map(t => `
+                <div class="py-3 flex items-center justify-between">
+                  <div>
+                    <div class="font-medium text-xs text-white">${t.title}</div>
+                    <div class="text-[10px] text-slate-400 mt-0.5">Role: <span class="text-slate-300">${t.requiredRole}</span> | Spec: <span class="text-brand-300 font-mono">${t.requiredSpecialization}</span></div>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium ${getStatusBadge(t.status)}">${t.status}</span>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+
+          <!-- IDE Integration Cards -->
+          <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300 font-mono">Connected IDEs</h2>
+            <div class="space-y-3">
+              ${state.integrations.map(integ => `
+                <div class="p-3 rounded-lg bg-slate-800/50 border border-slate-700/50 flex items-center justify-between">
+                  <div>
+                    <div class="font-bold text-xs text-slate-200">${integ.name}</div>
+                    <div class="text-[10px] text-slate-400 font-mono mt-0.5">${integ.capabilities.length} capabilities</div>
+                  </div>
+                  <span class="px-2 py-0.5 rounded text-[10px] font-mono ${integ.discovered ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-slate-700 text-slate-400'}">
+                    ${integ.discovered ? 'DETECTED' : 'OFFLINE'}
+                  </span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // 2. PROJECTS SCREEN
+    function renderProjects(c) {
+      c.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div>
+            <h1 class="text-xl font-bold text-white">Project Registry</h1>
+            <p class="text-xs text-slate-400 mt-1">Managed repositories, default branches, and quality policies</p>
+          </div>
+          <button onclick="openCreateProjectModal()" class="px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium flex items-center gap-2">
+            <i class="fa-solid fa-plus"></i> New Project
+          </button>
+        </div>
+        <div class="grid grid-cols-2 gap-4">
+          ${state.projects.map(p => `
+            <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="font-bold text-base text-white">${p.name}</span>
+                <span class="text-xs font-mono text-slate-400 px-2 py-0.5 rounded bg-slate-800">${p.defaultBranch}</span>
+              </div>
+              <p class="text-xs text-slate-400">${p.description || 'No description provided.'}</p>
+              <div class="text-[11px] font-mono text-slate-400 truncate">Repo: ${p.repoPath}</div>
+              <div class="pt-2 border-t border-slate-800 flex items-center justify-between text-xs">
+                <span class="text-emerald-400 text-[10px] font-mono"><i class="fa-solid fa-shield"></i> Strict Quality Policy Active</span>
+                <button onclick="navigate('task-board')" class="text-brand-400 hover:underline">View Board &rarr;</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    // 4. TASK BOARD SCREEN
+    function renderTaskBoard(c) {
+      const columns = ['BACKLOG', 'READY', 'ASSIGNED', 'IN_PROGRESS', 'REVIEW', 'VERIFIED', 'DONE'];
+      c.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div>
+            <h1 class="text-xl font-bold text-white">Task Board</h1>
+            <p class="text-xs text-slate-400 mt-1">Central task lifecycle dispatch plane with atomic execution leases</p>
+          </div>
+          <div class="flex items-center gap-3">
+            <button onclick="triggerPullTask()" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs text-white font-medium flex items-center gap-2">
+              <i class="fa-solid fa-hand-holding-hand"></i> Agent Pull Work
+            </button>
+            <button onclick="openCreateTaskModal()" class="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium flex items-center gap-2">
+              <i class="fa-solid fa-plus"></i> Create Task
+            </button>
+          </div>
+        </div>
+
+        <div class="flex gap-4 overflow-x-auto pb-4">
+          ${columns.map(col => {
+            const colTasks = state.tasks.filter(t => t.status === col);
+            return `
+              <div class="w-72 flex-shrink-0 rounded-xl bg-slate-900 border border-slate-800 flex flex-col max-h-[calc(100vh-180px)]">
+                <div class="p-3 border-b border-slate-800 flex items-center justify-between font-mono text-xs">
+                  <span class="font-bold text-slate-300">${col}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-slate-400">${colTasks.length}</span>
+                </div>
+                <div class="p-2.5 overflow-y-auto space-y-2.5 flex-1">
+                  ${colTasks.map(t => `
+                    <div class="p-3 rounded-lg bg-slate-800/80 border border-slate-700/60 hover:border-brand-500/50 transition space-y-2 cursor-pointer shadow-sm" onclick="showTaskDetailModal('${t.id}')">
+                      <div class="font-medium text-xs text-white leading-snug">${t.title}</div>
+                      <div class="flex items-center justify-between text-[10px] text-slate-400 font-mono">
+                        <span>${t.requiredRole}</span>
+                        <span class="text-brand-300">${t.requiredSpecialization}</span>
+                      </div>
+                      ${t.assignedAgentId ? `<div class="text-[10px] text-indigo-300 font-mono flex items-center gap-1.5"><i class="fa-solid fa-robot"></i> Assigned: ${t.assignedAgentId}</div>` : ''}
+                      <div class="pt-1.5 border-t border-slate-700/50 flex items-center justify-between">
+                        <span class="text-[9px] font-mono px-1.5 py-0.5 rounded ${t.priority === 'HIGH' || t.priority === 'CRITICAL' ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20' : 'bg-slate-700 text-slate-300'}">${t.priority}</span>
+                        <span class="text-[9px] text-slate-500 font-mono">Risk: ${t.riskLevel}</span>
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    // 6. AGENT MANAGEMENT
+    function renderAgents(c) {
+      c.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div>
+            <h1 class="text-xl font-bold text-white">Agent Registry</h1>
+            <p class="text-xs text-slate-400 mt-1">Multi-IDE agent capabilities, runtime protocols, and specializations</p>
+          </div>
+          <button onclick="openRegisterAgentModal()" class="px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium flex items-center gap-2">
+            <i class="fa-solid fa-plus"></i> Register Agent
+          </button>
+        </div>
+        <div class="grid grid-cols-3 gap-4">
+          ${state.agents.map(a => `
+            <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="font-bold text-sm text-white">${a.name}</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-mono ${a.status === 'IDLE' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : a.status === 'BUSY' ? 'bg-amber-500/10 text-amber-400' : 'bg-slate-700 text-slate-400'}">${a.status}</span>
+              </div>
+              <div class="text-xs text-slate-400">Provider: <span class="text-slate-200 capitalize">${a.provider}</span> | Runtime: <span class="text-brand-300 font-mono uppercase">${a.runtime}</span></div>
+              <div class="text-xs text-slate-400">Role: <span class="text-slate-200 font-medium">${a.role}</span></div>
+              <div class="flex flex-wrap gap-1">
+                ${a.specializations.map(s => `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-brand-300 font-mono text-[9px]">${s}</span>`).join('')}
+              </div>
+              <div class="pt-2 border-t border-slate-800 flex items-center justify-between text-[10px] text-slate-500 font-mono">
+                <span>Heartbeat: Active</span>
+                <button onclick="sendHeartbeat('${a.id}')" class="text-brand-400 hover:underline">Ping Heartbeat</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    // 10. WORKSPACE MONITOR
+    function renderWorkspace(c) {
+      c.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div>
+            <h1 class="text-xl font-bold text-white">Workspace Concurrency & Lock Monitor</h1>
+            <p class="text-xs text-slate-400 mt-1">Shared workspace file-level ownership locks preventing collision (Decision Q7)</p>
+          </div>
+          <button onclick="openAcquireLockModal()" class="px-3 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs text-white font-medium flex items-center gap-2">
+            <i class="fa-solid fa-lock"></i> Acquire File Lock
+          </button>
+        </div>
+        <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+          <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300 font-mono">Active File Locks (${state.locks.length})</h2>
+          ${state.locks.length === 0 ? '<div class="text-xs text-slate-500 py-6 text-center">No active locks. Workspace is clean and open for parallel turns.</div>' : ''}
+          <div class="divide-y divide-slate-800">
+            ${state.locks.map(l => `
+              <div class="py-3 flex items-center justify-between text-xs">
+                <div>
+                  <div class="font-mono text-cyan-300 font-medium">${l.filePath}</div>
+                  <div class="text-[10px] text-slate-400 mt-0.5">Holding Agent: <span class="text-slate-200">${l.agentId}</span> | Task: <span class="font-mono text-slate-300">${l.taskId}</span></div>
+                </div>
+                <div class="flex items-center gap-3">
+                  <span class="text-[10px] text-slate-400 font-mono">Expires in: ${Math.max(0, Math.round((l.expiresAt - Date.now()) / 1000))}s</span>
+                  <button onclick="releaseLock('${l.filePath}', '${l.agentId}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-rose-900/50 text-rose-300 text-[10px] border border-rose-500/20">Release Lock</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    // 11. GIT MANAGEMENT
+    async function renderGit(c) {
+      c.innerHTML = '<div class="text-xs text-slate-400">Loading git status...</div>';
+      try {
+        const git = await api('/api/git/status');
+        c.innerHTML = `
+          <div class="flex items-center justify-between">
+            <div>
+              <h1 class="text-xl font-bold text-white">Git Repository Operations</h1>
+              <p class="text-xs text-slate-400 mt-1">Branch discovery, change tracking, commit creation, and automated push (Decision Q9)</p>
+            </div>
+            <div class="flex items-center gap-3">
+              <button onclick="commitChanges()" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-white font-medium">
+                <i class="fa-solid fa-code-commit"></i> Commit Changes
+              </button>
+              <button onclick="pushChanges()" class="px-3 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-xs text-white font-medium">
+                <i class="fa-solid fa-cloud-arrow-up"></i> Pre-Push & Push
+              </button>
+            </div>
+          </div>
+          <div class="grid grid-cols-3 gap-6">
+            <div class="col-span-2 p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+              <h2 class="text-sm font-bold text-slate-300 font-mono">Working Tree Status (${git.branch})</h2>
+              <div class="space-y-2">
+                ${git.modifiedFiles.map(f => `<div class="text-xs font-mono text-amber-400 flex items-center gap-2"><i class="fa-solid fa-pen"></i> M ${f}</div>`).join('')}
+                ${git.untrackedFiles.map(f => `<div class="text-xs font-mono text-emerald-400 flex items-center gap-2"><i class="fa-solid fa-plus"></i> ?? ${f}</div>`).join('')}
+                ${git.isClean ? '<div class="text-xs text-emerald-400 py-4"><i class="fa-solid fa-check"></i> Working tree is clean.</div>' : ''}
+              </div>
+            </div>
+            <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3 text-xs">
+              <h2 class="text-sm font-bold text-slate-300 font-mono">Pre-Push Policy</h2>
+              <div class="text-slate-400">PAMC enforces strict safety checks before any push:</div>
+              <ul class="list-disc pl-4 space-y-1 text-slate-400 text-[11px]">
+                <li>Direct push to protected branches is blocked</li>
+                <li>Diff scanned for API keys and credentials</li>
+                <li>Unresolved merge conflict markers checked</li>
+                <li>Quality gates must be in PASS state</li>
+              </ul>
+            </div>
+          </div>
+        `;
+      } catch (err) {
+        c.innerHTML = `<div class="text-xs text-rose-400">Failed to load Git status: ${err.message}</div>`;
+      }
+    }
+
+    // 13. QUALITY VERIFICATION
+    function renderQuality(c) {
+      c.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div>
+            <h1 class="text-xl font-bold text-white">Quality Verification Engine</h1>
+            <p class="text-xs text-slate-400 mt-1">Executable validation: Builds, tests, diff hashes, and secret scanning (Q3, Q10)</p>
+          </div>
+        </div>
+        <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300 font-mono">Run Task Quality Verification</h2>
+          </div>
+          <div class="flex gap-3">
+            <select id="quality-task-select" class="p-2 rounded-lg bg-slate-800 border border-slate-700 text-xs text-white flex-1">
+              ${state.tasks.map(t => `<option value="${t.id}">${t.title} [${t.status}]</option>`).join('')}
+            </select>
+            <button onclick="executeQualityCheck()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white font-medium flex items-center gap-2">
+              <i class="fa-solid fa-play"></i> Execute Quality Verification
+            </button>
+          </div>
+          <div id="quality-results" class="mt-4 space-y-3"></div>
+        </div>
+      `;
+    }
+
+    // Stub renderers for remaining screens
+    function renderProjectDetail(c) {
+      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Project Detail View — Select a project from the Projects screen.</div>';
+    }
+    function renderTaskDetail(c) {
+      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Task Detail View — Click a task card from Task Board to view logs and evidence.</div>';
+    }
+    function renderAgentMonitor(c) {
+      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Agent Monitor — Live heartbeats and session resource consumption.</div>';
+    }
+    function renderWorkflows(c) {
+      c.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div>
+            <h1 class="text-xl font-bold text-white">Workflow Pipelines</h1>
+            <p class="text-xs text-slate-400 mt-1">Multi-stage development pipelines and quorum approval checkpoints</p>
+          </div>
+          <button onclick="startSampleWorkflow()" class="px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium">
+            <i class="fa-solid fa-play"></i> Start Feature Pipeline
+          </button>
+        </div>
+        <div class="space-y-4 mt-4">
+          ${state.workflows.map(wf => `
+            <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="font-bold text-sm text-white">${wf.name}</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-mono ${wf.status === 'COMPLETED' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-amber-500/10 text-amber-400'}">${wf.status}</span>
+              </div>
+              <div class="grid grid-cols-4 gap-2 text-xs">
+                ${wf.steps.map((s, idx) => `
+                  <div class="p-2.5 rounded bg-slate-800/80 border ${idx === wf.currentStepIndex ? 'border-brand-500' : 'border-slate-700/50'}">
+                    <div class="font-bold text-[11px] text-slate-200">${s.name}</div>
+                    <div class="text-[9px] text-slate-400 uppercase font-mono mt-0.5">${s.action} - ${s.status}</div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+    function renderTimeline(c) {
+      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Execution Timeline — Chronological waterfall of agent turns and task transitions.</div>';
+    }
+    function renderPullRequests(c) {
+      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Pull & Merge Requests — Automated PR creation and reviewer status sync.</div>';
+    }
+    function renderReview(c) {
+      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Review Center — Human signoff checkpoints for high-risk operations (Decision Q11).</div>';
+    }
+    function renderEvidence(c) {
+      c.innerHTML = '<div class="text-sm text-slate-300 font-mono p-4">Logs and Evidence Vault — Verifiable log artifacts, diff hashes, and test output summaries.</div>';
+    }
+    function renderDbPolicies(c) {
+      c.innerHTML = `
+        <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+          <h1 class="text-xl font-bold text-white">Database Policies (Decision Q14)</h1>
+          <p class="text-xs text-slate-400">PAMC strictly enforces policy-based permissions. Production write access is disabled by default.</p>
+          <div class="p-4 rounded-lg bg-slate-800 border border-slate-700 space-y-2 text-xs font-mono">
+            <div>Default Dialect: <span class="text-emerald-400">SQLite (WAL Mode)</span></div>
+            <div>PostgreSQL Expansion: <span class="text-brand-400">Configured via Dialect Abstraction</span></div>
+            <div>Production Writes: <span class="text-rose-400">RESTRICTED TO ADMIN ONLY</span></div>
+            <div>Viewer Permissions: <span class="text-cyan-400">READ-ONLY (SELECT only)</span></div>
+          </div>
+        </div>
+      `;
+    }
+    function renderIntegrations(c) {
+      c.innerHTML = `
+        <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+          <h1 class="text-xl font-bold text-white">IDE & Tool Integrations (Decision Q4)</h1>
+          <p class="text-xs text-slate-400">Hybrid integration plane: Native Cursor, Antigravity ACP protocol, and Claude Code</p>
+          <div class="space-y-3">
+            ${state.integrations.map(i => `
+              <div class="p-4 rounded-lg bg-slate-800 border border-slate-700 space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="font-bold text-sm text-white">${i.name}</span>
+                  <span class="text-xs font-mono text-emerald-400">${i.discovered ? 'ONLINE' : 'UNAVAILABLE'}</span>
+                </div>
+                <div class="text-xs text-slate-400">Supported Capabilities:</div>
+                <div class="flex flex-wrap gap-1.5">
+                  ${i.capabilities.map(cap => `<span class="px-2 py-0.5 rounded bg-slate-900 text-brand-300 font-mono text-[10px]">${cap}</span>`).join('')}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+    function renderSecurity(c) {
+      c.innerHTML = `
+        <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+          <h1 class="text-xl font-bold text-white">Security & RBAC Policies</h1>
+          <p class="text-xs text-slate-400">Role-Based Access Control, macOS Keychain secrets, and automatic redaction</p>
+          <div class="grid grid-cols-3 gap-4 text-xs font-mono">
+            <div class="p-4 rounded bg-slate-800 border border-slate-700">
+              <div class="text-brand-400 font-bold">Admin</div>
+              <div class="text-slate-400 text-[10px] mt-1">Full access to tasks, DB policies, PRs, and system settings.</div>
+            </div>
+            <div class="p-4 rounded bg-slate-800 border border-slate-700">
+              <div class="text-indigo-400 font-bold">Operator</div>
+              <div class="text-slate-400 text-[10px] mt-1">Create/dispatch tasks, trigger quality checks, commit code.</div>
+            </div>
+            <div class="p-4 rounded bg-slate-800 border border-slate-700">
+              <div class="text-cyan-400 font-bold">Viewer</div>
+              <div class="text-slate-400 text-[10px] mt-1">Read-only monitoring of boards, metrics, and logs.</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+    function renderSettings(c) {
+      c.innerHTML = `
+        <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+          <h1 class="text-xl font-bold text-white">Platform Settings</h1>
+          <div class="text-xs text-slate-400 font-mono">PAMC v1.0.0-prod | Running on macOS Darwin</div>
+        </div>
+      `;
+    }
+
+    // Modal Helpers
+    function openCreateTaskModal() {
+      const modal = document.getElementById('modal-container');
+      const content = document.getElementById('modal-content');
+      modal.classList.remove('hidden');
+      content.innerHTML = `
+        <h3 class="font-bold text-base text-white">Create Engineering Task</h3>
+        <div class="space-y-3 text-xs">
+          <div>
+            <label class="block text-slate-400 mb-1">Project</label>
+            <select id="modal-task-project" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white">
+              ${state.projects.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Task Title</label>
+            <input id="modal-task-title" type="text" placeholder="e.g. Implement ACP protocol framing" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white">
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-slate-400 mb-1">Required Role</label>
+              <select id="modal-task-role" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white">
+                <option value="BACKEND_DEV">Backend Developer</option>
+                <option value="FRONTEND_DEV">Frontend Developer</option>
+                <option value="ARCHITECT">Architect</option>
+                <option value="QA_ENG">QA Engineer</option>
+                <option value="SECURITY_REVIEWER">Security Reviewer</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-slate-400 mb-1">Specialization</label>
+              <select id="modal-task-spec" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white">
+                <option value="TYPESCRIPT">TypeScript</option>
+                <option value="NODEJS">Node.js</option>
+                <option value="REACT">React</option>
+                <option value="GO">Go</option>
+                <option value="PYTHON">Python</option>
+                <option value="SQL">SQL</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="flex justify-end gap-3 pt-4 border-t border-slate-800">
+          <button onclick="closeModal()" class="px-3 py-1.5 rounded text-xs text-slate-400 hover:text-white">Cancel</button>
+          <button onclick="submitCreateTask()" class="px-4 py-1.5 rounded bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium">Create Task</button>
+        </div>
+      `;
+    }
+
+    async function submitCreateTask() {
+      const projectId = document.getElementById('modal-task-project').value;
+      const title = document.getElementById('modal-task-title').value;
+      const requiredRole = document.getElementById('modal-task-role').value;
+      const requiredSpecialization = document.getElementById('modal-task-spec').value;
+
+      if (!title) return alert('Title is required');
+
+      await api('/api/tasks', {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId,
+          title,
+          description: '',
+          status: 'READY',
+          priority: 'HIGH',
+          riskLevel: 'MEDIUM',
+          requiredRole,
+          requiredSpecialization,
+          dependencies: [],
+          acceptanceCriteria: [],
+          filesAffected: []
+        })
+      });
+
+      closeModal();
+      refreshData();
+    }
+
+    function closeModal() {
+      document.getElementById('modal-container').classList.add('hidden');
+    }
+
+    async function triggerPullTask() {
+      if (state.agents.length === 0) return alert('No agents registered.');
+      const agent = state.agents[0];
+      try {
+        const res = await api('/api/tasks/pull', {
+          method: 'POST',
+          body: JSON.stringify({ agentId: agent.id })
+        });
+        alert(`Agent ${agent.name} successfully claimed task: ${res.task.title}`);
+        refreshData();
+      } catch (e) {
+        alert(e.message);
+      }
+    }
+
+    async function executeQualityCheck() {
+      const taskId = document.getElementById('quality-task-select').value;
+      const resContainer = document.getElementById('quality-results');
+      resContainer.innerHTML = '<div class="text-xs text-slate-400">Executing verification suite...</div>';
+
+      try {
+        const report = await api('/api/quality/verify', {
+          method: 'POST',
+          body: JSON.stringify({
+            taskId,
+            commands: {
+              lintCommand: 'npm run lint',
+              testCommand: 'npm test'
+            }
+          })
+        });
+
+        resContainer.innerHTML = `
+          <div class="p-4 rounded-lg bg-slate-800 border ${report.overallStatus === 'PASS' ? 'border-emerald-500/40' : 'border-rose-500/40'} space-y-2">
+            <div class="flex items-center justify-between font-mono text-xs">
+              <span class="font-bold text-white">Overall Status:</span>
+              <span class="px-2 py-0.5 rounded ${report.overallStatus === 'PASS' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}">${report.overallStatus}</span>
+            </div>
+            <div class="divide-y divide-slate-700 text-xs font-mono">
+              ${report.checks.map(c => `
+                <div class="py-2 flex items-center justify-between">
+                  <span>${c.checkType}</span>
+                  <span class="${c.status === 'PASS' ? 'text-emerald-400' : 'text-rose-400'}">${c.status} (exit ${c.exitCode})</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+        refreshData();
+      } catch (e) {
+        resContainer.innerHTML = `<div class="text-xs text-rose-400">Error: ${e.message}</div>`;
+      }
+    }
+
+    function getStatusBadge(status) {
+      switch (status) {
+        case 'DONE':
+        case 'VERIFIED':
+          return 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20';
+        case 'IN_PROGRESS':
+        case 'ASSIGNED':
+          return 'bg-brand-500/10 text-brand-400 border border-brand-500/20';
+        case 'REVIEW':
+          return 'bg-purple-500/10 text-purple-400 border border-purple-500/20';
+        case 'BLOCKED':
+        case 'FAILED':
+          return 'bg-rose-500/10 text-rose-400 border border-rose-500/20';
+        default:
+          return 'bg-slate-800 text-slate-300 border border-slate-700';
+      }
+    }
+
+    // Init
+    window.addEventListener('DOMContentLoaded', () => {
+      initWebSocket();
+      refreshData();
+      document.querySelectorAll('.nav-item').forEach(el => {
+        el.addEventListener('click', (e) => {
+          e.preventDefault();
+          navigate(el.dataset.screen);
+        });
+      });
+    });
+  </script>
+</body>
+</html>
