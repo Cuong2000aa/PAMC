@@ -750,9 +750,14 @@
             <h1 class="text-xl font-bold text-white">Project Registry</h1>
             <p class="text-xs text-slate-400 mt-1">Managed repositories, default branches, and quality policies</p>
           </div>
-          <button onclick="openCreateProjectModal()" class="px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium flex items-center gap-2">
-            <i class="fa-solid fa-plus"></i> New Project
-          </button>
+          <div class="flex items-center gap-2">
+            <button onclick="openScanProjectsModal()" class="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white font-medium flex items-center gap-2">
+              <i class="fa-solid fa-magnifying-glass-plus"></i> Scan Folder
+            </button>
+            <button onclick="openCreateProjectModal()" class="px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium flex items-center gap-2">
+              <i class="fa-solid fa-plus"></i> New Project
+            </button>
+          </div>
         </div>
         <div class="grid grid-cols-2 gap-4">
           ${state.projects.map(p => `
@@ -1814,6 +1819,150 @@
 
       closeModal();
       refreshData();
+    }
+
+    function openCreateProjectModal() {
+      const container = document.getElementById('modal-content');
+      document.getElementById('modal-container').classList.remove('hidden');
+      container.innerHTML = `
+        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+          <h3 class="font-bold text-sm text-white flex items-center gap-2">
+            <i class="fa-solid fa-folder-plus text-brand-400"></i> Register New Project
+          </h3>
+          <button onclick="closeModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="space-y-3 text-xs">
+          <div>
+            <label class="text-slate-400 block mb-1">Project Name</label>
+            <input id="proj-name" type="text" placeholder="e.g. My App" class="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white" />
+          </div>
+          <div>
+            <label class="text-slate-400 block mb-1">Repository Path (Absolute)</label>
+            <input id="proj-path" type="text" placeholder="/Users/it/Documents/MyApp" class="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white font-mono" />
+          </div>
+          <div>
+            <label class="text-slate-400 block mb-1">Default Branch</label>
+            <input id="proj-branch" type="text" value="main" class="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white font-mono" />
+          </div>
+          <div>
+            <label class="text-slate-400 block mb-1">Description</label>
+            <textarea id="proj-desc" rows="2" class="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white"></textarea>
+          </div>
+        </div>
+        <div class="pt-3 flex justify-end gap-2">
+          <button onclick="closeModal()" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs">Cancel</button>
+          <button onclick="submitNewProject()" class="px-4 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-medium">Create Project</button>
+        </div>
+      `;
+    }
+
+    async function submitNewProject() {
+      const name = document.getElementById('proj-name').value.trim();
+      const repoPath = document.getElementById('proj-path').value.trim();
+      const defaultBranch = document.getElementById('proj-branch').value.trim() || 'main';
+      const description = document.getElementById('proj-desc').value.trim();
+      if (!name || !repoPath) return alert('Project name and path are required.');
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project';
+      await api('/api/projects', {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          slug,
+          repoPath,
+          defaultBranch,
+          description,
+          qualityPolicy: {
+            requireLintPass: true,
+            requireTypecheckPass: true,
+            requireUnitTestPass: true,
+            requireSecretScanPass: true,
+            requireDiffInspectionPass: true,
+            requireHumanSignoffOnHighRisk: true
+          }
+        })
+      });
+      closeModal();
+      refreshData();
+    }
+
+    let lastScannedProjects = [];
+    function openScanProjectsModal() {
+      const container = document.getElementById('modal-content');
+      document.getElementById('modal-container').classList.remove('hidden');
+      container.innerHTML = `
+        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+          <h3 class="font-bold text-sm text-white flex items-center gap-2">
+            <i class="fa-solid fa-magnifying-glass-plus text-emerald-400"></i> Scan Workspace Folder
+          </h3>
+          <button onclick="closeModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="space-y-3 text-xs">
+          <div class="flex gap-2">
+            <input id="scan-root-path" type="text" value="/Users/it/Documents" class="flex-1 px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white font-mono" />
+            <button onclick="runProjectScan()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Scan</button>
+          </div>
+          <div id="scan-results-list" class="max-h-72 overflow-y-auto space-y-2 border border-slate-800 rounded-lg p-2 bg-slate-950/60">
+            <div class="text-slate-500 text-center py-6">Click Scan to discover projects, Cursor rules, and skills.</div>
+          </div>
+        </div>
+        <div class="pt-3 flex justify-end gap-2">
+          <button onclick="closeModal()" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs">Cancel</button>
+          <button onclick="importScannedProjects()" class="px-4 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-medium">Import Selected</button>
+        </div>
+      `;
+      runProjectScan();
+    }
+
+    async function runProjectScan() {
+      const rootPath = document.getElementById('scan-root-path').value.trim();
+      const listEl = document.getElementById('scan-results-list');
+      listEl.innerHTML = '<div class="text-slate-400 text-center py-6"><i class="fa-solid fa-spinner fa-spin"></i> Scanning folder...</div>';
+      try {
+        const res = await api('/api/projects/scan', {
+          method: 'POST',
+          body: JSON.stringify({ rootPath })
+        });
+        lastScannedProjects = res.projects || [];
+        if (lastScannedProjects.length === 0) {
+          listEl.innerHTML = '<div class="text-slate-500 text-center py-6">No projects found in this folder.</div>';
+          return;
+        }
+        listEl.innerHTML = lastScannedProjects.map((p, idx) => `
+          <label class="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 cursor-pointer">
+            <input type="checkbox" class="scan-proj-chk mt-1" value="${idx}" ${p.alreadyImported ? 'disabled' : 'checked'} />
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold text-white truncate">${p.name}</span>
+                ${p.alreadyImported
+                  ? '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px] font-mono">IMPORTED</span>'
+                  : `<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-mono">${p.defaultBranch}</span>`}
+              </div>
+              <div class="text-[10px] font-mono text-slate-400 truncate">${p.repoPath}</div>
+              <div class="flex flex-wrap gap-1 mt-1">
+                ${p.stacks.map(s => `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-brand-300 text-[10px] font-mono">${s}</span>`).join('')}
+                ${(p.ruleFiles.length + p.skillFiles.length) > 0
+                  ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-mono">${p.ruleFiles.length} rules, ${p.skillFiles.length} skills</span>`
+                  : ''}
+              </div>
+            </div>
+          </label>
+        `).join('');
+      } catch (err) {
+        listEl.innerHTML = `<div class="text-rose-400 text-xs p-3">Scan failed: ${err.message}</div>`;
+      }
+    }
+
+    async function importScannedProjects() {
+      const chks = Array.from(document.querySelectorAll('.scan-proj-chk:checked'));
+      if (chks.length === 0) return alert('Select at least one project to import.');
+      const selected = chks.map(c => lastScannedProjects[parseInt(c.value, 10)]).filter(Boolean);
+      const res = await api('/api/projects/import-batch', {
+        method: 'POST',
+        body: JSON.stringify({ projects: selected })
+      });
+      closeModal();
+      refreshData();
+      alert(`Imported ${res.imported.length} project(s).`);
     }
 
     function closeModal() {

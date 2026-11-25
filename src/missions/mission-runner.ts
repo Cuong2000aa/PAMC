@@ -28,6 +28,7 @@ import { QualityVerificationEngine, type VerificationReport } from '../quality/v
 import { ReviewEngine, type ReviewAssessment } from '../review/review-engine.js';
 import { AdapterRegistry } from '../adapters/registry.js';
 import { GitManager } from '../git/git-manager.js';
+import { loadProjectConventions } from '../planning/project-scanner.js';
 import { eventBus } from '../core/event-bus.js';
 
 export interface MissionRunOptions {
@@ -300,12 +301,22 @@ export class MissionRunner {
         throw new Error(`Adapter for provider "${agent.provider}" is not registered`);
       }
 
+      const conventions = loadProjectConventions(repoPath);
+      if (conventions.ruleFiles.length > 0 || conventions.skillFiles.length > 0) {
+        this.taskRepo.appendLog(task.id, {
+          timestamp: Date.now(),
+          source: 'SYSTEM',
+          level: 'INFO',
+          message: `Loaded ${conventions.ruleFiles.length} rule(s) and ${conventions.skillFiles.length} skill(s) from ${repoPath}`
+        });
+      }
+
       const session = await adapter.createSession(agent.id, repoPath);
 
       const handle = await adapter.sendTask(session.sessionId, {
         taskId: task.id,
         title: task.title,
-        prompt: task.description,
+        prompt: `${task.description}${conventions.promptBlock}`,
         workspacePath: repoPath,
         filesAllowed: task.filesAffected
       });

@@ -9,6 +9,7 @@ import * as http from 'node:http';
 import * as url from 'node:url';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { IDatabase } from '../db/database.js';
 import {
@@ -36,6 +37,7 @@ import { RBACManager, sessionManager, type Role, type UserSession } from '../sec
 import { SecretManager, secretManager } from '../security/secret-manager.js';
 import { DatabasePolicyGuard } from '../security/db-policy.js';
 import { CursorConnector } from '../mcp/cursor-connector.js';
+import { scanProjectsDirectory } from '../planning/project-scanner.js';
 import { eventBus } from '../core/event-bus.js';
 
 export interface ServerConfig {
@@ -373,6 +375,64 @@ export class PamcServer {
         const body = await this.parseJsonBody(req);
         const created = this.projectRepo.create(body);
         return this.sendJson(req, res, 201, created);
+      }
+      if (pathname === '/api/projects/scan' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'project:read')) return;
+        const body = await this.parseJsonBody(req).catch(() => ({}));
+        const rootPath = typeof body.rootPath === 'string' && body.rootPath.trim()
+          ? body.rootPath.trim()
+          : path.join(os.homedir(), 'Documents');
+        const maxDepth = typeof body.maxDepth === 'number' ? Math.min(Math.max(body.maxDepth, 1), 3) : 2;
+        const existingPaths = new Set(this.projectRepo.list().map((p) => path.resolve(p.repoPath)));
+        const scanned = scanProjectsDirectory(rootPath, maxDepth).map((sp) => ({
+          ...sp,
+          alreadyImported: existingPaths.has(path.resolve(sp.repoPath))
+        }));
+        return this.sendJson(req, res, 200, { rootPath: path.resolve(rootPath), projects: scanned });
+      }
+      if (pathname === '/api/projects/import-batch' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'task:create')) return;
+        const body = await this.parseJsonBody(req);
+        const items = Array.isArray(body.projects) ? body.projects : [];
+        const existing = this.projectRepo.list();
+        const existingPaths = new Set(existing.map((p) => path.resolve(p.repoPath)));
+        const existingSlugs = new Set(existing.map((p) => p.slug));
+        const imported: any[] = [];
+        const skipped: string[] = [];
+
+        for (const item of items) {
+          const resolvedPath = path.resolve(String(item.repoPath || ''));
+          if (!resolvedPath || existingPaths.has(resolvedPath)) {
+            skipped.push(String(item.name || resolvedPath));
+            continue;
+          }
+          let slug = String(item.slug || item.name || 'project')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '') || 'project';
+          if (existingSlugs.has(slug)) {
+            slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
+          }
+          const created = this.projectRepo.create({
+            name: String(item.name || path.basename(resolvedPath)),
+            slug,
+            description: String(item.description || `Imported from ${resolvedPath}`),
+            repoPath: resolvedPath,
+            defaultBranch: String(item.defaultBranch || 'main'),
+            qualityPolicy: {
+              requireLintPass: true,
+              requireTypecheckPass: true,
+              requireUnitTestPass: true,
+              requireSecretScanPass: true,
+              requireDiffInspectionPass: true,
+              requireHumanSignoffOnHighRisk: true
+            }
+          });
+          existingPaths.add(resolvedPath);
+          existingSlugs.add(slug);
+          imported.push(created);
+        }
+        return this.sendJson(req, res, 201, { imported, skipped });
       }
       if (pathname.startsWith('/api/projects/') && method === 'GET') {
         if (!this.checkPermission(req, res, 'project:read')) return;
