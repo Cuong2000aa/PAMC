@@ -963,7 +963,17 @@
       }
 
       const m = selectedMission;
-      const missionTasks = state.tasks.filter(t => t.missionId === m.id);
+      const phaseRank = (title) => {
+        if (title.includes('Phase 1 Architecture')) return 1;
+        if (title.includes('Phase 1b Database')) return 2;
+        if (title.includes('Phase 2 Implementation')) return 3;
+        if (title.includes('Phase 3 Verification')) return 4;
+        if (title.includes('Phase 4 Delivery')) return 5;
+        return 9;
+      };
+      const missionTasks = state.tasks
+        .filter(t => t.missionId === m.id)
+        .sort((a, b) => phaseRank(a.title) - phaseRank(b.title) || (a.createdAt - b.createdAt));
       const project = state.projects.find(p => p.id === m.projectId);
       const clarifications = [];
       missionTasks.forEach(t => {
@@ -1011,7 +1021,7 @@
                 </button>
               ` : ''}
               ${(m.status === 'RUNNING' || m.status === 'DRAFT' || m.status === 'PLANNED') ? `
-                <button onclick="triggerRunMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white font-medium flex items-center gap-1.5">
+                <button id="btn-run-mission-${m.id}" onclick="triggerRunMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white font-medium flex items-center gap-1.5">
                   <i class="fa-solid fa-play"></i> Run Autonomous Mission
                 </button>
               ` : ''}
@@ -2724,21 +2734,35 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
     }
 
     async function triggerRunMission(missionId) {
+      const btn = document.getElementById(`btn-run-mission-${missionId}`);
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang chạy...';
+      }
       try {
         const res = await api(`/api/missions/${missionId}/run`, {
           method: 'POST',
           body: JSON.stringify({ autoDeliver: true })
         });
         if (res.status === 'COMPLETED') {
-          alert(`Mission completed successfully!\nDelivery: ${res.deliveryUrl || 'Direct merge'}`);
+          alert(`Mission hoàn thành!\nDelivery: ${res.deliveryUrl || 'Đã chạy xong'}`);
         } else if (res.status === 'WAITING_APPROVAL') {
-          alert(`Mission paused for human signoff at task: ${res.pausedTaskId || 'High-Risk Task'}\nPlease review and click "Sign Off & Resume".`);
+          alert(`Mission đang tạm dừng chờ duyệt ở task: ${res.pausedTaskId || 'High-Risk Task'}\nVui lòng vào tab "Cổng chờ" để duyệt.`);
         } else if (res.status === 'FAILED') {
-          alert(`Mission execution halted: ${res.message}`);
+          alert(`Mission bị dừng do lỗi: ${res.message}`);
         } else {
-          alert(`Mission run response: ${res.status}`);
+          alert(`Kết quả chạy Mission: ${res.status}`);
         }
         await refreshData();
+      } catch (err) {
+        alert('Lỗi chạy Mission: ' + err.message);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<i class="fa-solid fa-play"></i> Run Autonomous Mission';
+        }
+      }
+    }
       } catch (err) {
         alert('Mission run failed: ' + err.message);
       }
