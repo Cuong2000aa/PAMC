@@ -178,15 +178,21 @@ export class TaskLifecycleManager {
       );
     }
 
-    // Policy specific verifications
-    if (project.qualityPolicy.requireUnitTestPass) {
+    const isNonCodePhase =
+      task.requiredRole === 'ARCHITECT' ||
+      task.requiredRole === 'PLANNER' ||
+      task.requiredRole === 'DATABASE_ENG' ||
+      task.requiredRole === 'TECH_LEAD';
+
+    // Policy specific verifications (lint/unit-test apply to code & QA phases, not Plan/DB/Delivery)
+    if (project.qualityPolicy.requireUnitTestPass && !isNonCodePhase) {
       const hasPassedTest = checks.some((c) => c.checkType === 'UNIT_TEST' && c.status === 'PASS');
       if (!hasPassedTest) {
         throw new QualityGateViolationError(task.id, 'Mandatory UNIT_TEST check did not PASS');
       }
     }
 
-    if (project.qualityPolicy.requireLintPass) {
+    if (project.qualityPolicy.requireLintPass && !isNonCodePhase) {
       const hasPassedLint = checks.some((c) => c.checkType === 'LINT' && c.status === 'PASS');
       if (!hasPassedLint) {
         throw new QualityGateViolationError(task.id, 'Mandatory LINT check did not PASS');

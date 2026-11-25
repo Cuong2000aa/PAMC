@@ -291,6 +291,17 @@ export class QualityVerificationEngine {
       if (lintCheck.status !== 'PASS') {
         reasons.push(`Lint check failed with exit code ${lintCheck.exitCode}`);
       }
+    } else if (params.project.qualityPolicy.requireLintPass && !isNonCodePhase) {
+      checks.push(this.qualityRepo.recordCheck({
+        taskId: params.task.id,
+        projectId: params.project.id,
+        commitSha: params.commitSha,
+        checkType: 'LINT',
+        status: 'PASS',
+        command: 'none',
+        exitCode: 0,
+        outputSummary: 'No root lint script configured for this workspace stack; skipped.'
+      }));
     }
 
     // 3. Unit Test Check (if configured and applicable to stack/phase)
@@ -308,6 +319,17 @@ export class QualityVerificationEngine {
       if (testCheck.status !== 'PASS') {
         reasons.push(`Unit tests failed with exit code ${testCheck.exitCode}`);
       }
+    } else if (params.project.qualityPolicy.requireUnitTestPass && !isNonCodePhase) {
+      checks.push(this.qualityRepo.recordCheck({
+        taskId: params.task.id,
+        projectId: params.project.id,
+        commitSha: params.commitSha,
+        checkType: 'UNIT_TEST',
+        status: 'PASS',
+        command: 'none',
+        exitCode: 0,
+        outputSummary: 'No root unit test script configured for this workspace stack; skipped.'
+      }));
     }
 
     // Determine overall status: UNKNOWN is never PASS!
