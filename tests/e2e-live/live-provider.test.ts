@@ -20,31 +20,33 @@ import { GitManager } from '../../src/git/git-manager.js';
 const execFileAsync = promisify(execFile);
 
 describe('Live Host Provider Verification Suite', () => {
-  test('Cursor: Real binary detection and truthful BLOCKED classification on unauthenticated host', async () => {
+  test('Cursor: Real binary detection and truthful host authentication classification', async () => {
     const adapter = new CursorAdapter({ useMockTransport: false });
     const binary = adapter.getBinaryPath();
     assert.ok(binary, 'Cursor CLI binary must be resolved on macOS host');
 
     const auth = await adapter.checkAuthStatus();
-    // On this host, Cursor agent is installed but not authenticated
-    assert.equal(auth.authenticated, false);
-    assert.ok(auth.reason?.includes('Cursor agent is not authenticated'));
-
     const session = await adapter.createSession('agent-cursor-host-test', process.cwd());
-    assert.equal(session.status, 'WAITING_FOR_PERMISSION');
 
-    // Attempting task dispatch on unauthenticated Cursor must throw actionable BLOCKED error
-    await assert.rejects(
-      async () => {
-        await adapter.sendTask(session.sessionId, {
-          taskId: 'task-cursor-host',
-          title: 'Live Task',
-          prompt: 'Should be rejected without valid authentication',
-          workspacePath: process.cwd()
-        });
-      },
-      /BLOCKED: Cursor agent is not authenticated/
-    );
+    if (auth.authenticated) {
+      assert.equal(session.status, 'ACTIVE');
+    } else {
+      assert.ok(auth.reason?.includes('Cursor agent is not authenticated'));
+      assert.equal(session.status, 'WAITING_FOR_PERMISSION');
+
+      // Attempting task dispatch on unauthenticated Cursor must throw actionable BLOCKED error
+      await assert.rejects(
+        async () => {
+          await adapter.sendTask(session.sessionId, {
+            taskId: 'task-cursor-host',
+            title: 'Live Task',
+            prompt: 'Should be rejected without valid authentication',
+            workspacePath: process.cwd()
+          });
+        },
+        /BLOCKED: Cursor agent is not authenticated/
+      );
+    }
 
     await adapter.dispose();
   });

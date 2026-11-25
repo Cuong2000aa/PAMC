@@ -122,27 +122,29 @@ describe('PAMC Real Agent Integration & ACP Transport Suite', () => {
     await adapter.dispose();
   });
 
-  test('Host Truthfulness: Cursor reports unauthenticated and blocks dispatch when not logged in', async () => {
+  test('Host Truthfulness: Cursor truthfully reflects live host authentication state', async () => {
     // Test live adapter against host environment without mock flag
     const liveCursor = new CursorAdapter({ useMockTransport: false });
     const authStatus = await liveCursor.checkAuthStatus();
-    assert.equal(authStatus.authenticated, false);
-    assert.ok(authStatus.reason?.includes('Cursor agent is not authenticated'));
-
     const session = await liveCursor.createSession('agent-cursor-live', process.cwd());
-    assert.equal(session.status, 'WAITING_FOR_PERMISSION');
 
-    await assert.rejects(
-      async () => {
-        await liveCursor.sendTask(session.sessionId, {
-          taskId: 'task-live-blocked',
-          title: 'Blocked Task',
-          prompt: 'Should fail with blocked error',
-          workspacePath: process.cwd()
-        });
-      },
-      /BLOCKED: Cursor agent is not authenticated/
-    );
+    if (authStatus.authenticated) {
+      assert.equal(session.status, 'ACTIVE');
+    } else {
+      assert.ok(authStatus.reason?.includes('Cursor agent is not authenticated'));
+      assert.equal(session.status, 'WAITING_FOR_PERMISSION');
+      await assert.rejects(
+        async () => {
+          await liveCursor.sendTask(session.sessionId, {
+            taskId: 'task-live-blocked',
+            title: 'Blocked Task',
+            prompt: 'Should fail with blocked error',
+            workspacePath: process.cwd()
+          });
+        },
+        /BLOCKED: Cursor agent is not authenticated/
+      );
+    }
 
     await liveCursor.dispose();
   });

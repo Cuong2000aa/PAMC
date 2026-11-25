@@ -46,24 +46,24 @@
     <div class="flex items-center gap-4 text-xs font-mono">
       <div id="ws-indicator" class="flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
         <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-        <span id="ws-status-text">WEBSOCKET CONNECTED</span>
+        <span id="ws-status-text">Đã kết nối Realtime</span>
       </div>
 
       <button onclick="shutdownServer()" title="Tắt PAMC Server" class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-500/30 transition flex items-center gap-1.5 font-semibold">
-        <i class="fa-solid fa-power-off"></i> <span>Stop Server</span>
+        <i class="fa-solid fa-power-off"></i> <span>Tắt Server</span>
       </button>
 
       <button id="theme-toggle" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition">
         <i class="fa-solid fa-moon text-sm"></i>
       </button>
 
-      <div onclick="showLoginModal()" class="flex items-center gap-2 pl-2 border-l border-slate-800 cursor-pointer hover:opacity-80 transition" title="Click to Switch User / Log In">
+      <div onclick="showLoginModal()" class="flex items-center gap-2 pl-2 border-l border-slate-800 cursor-pointer hover:opacity-80 transition" title="Đổi tài khoản / Đăng nhập">
         <div class="w-7 h-7 rounded-full bg-brand-600 flex items-center justify-center font-bold text-white text-xs">
           <i class="fa-solid fa-user-shield text-xs"></i>
         </div>
         <div class="text-left">
-          <div class="font-medium text-slate-200">System Operator</div>
-          <div class="text-[10px] text-brand-400">AUTH / SESSION</div>
+          <div class="font-medium text-slate-200">Admin Operator</div>
+          <div class="text-[10px] text-brand-400">PHIÊN ĐĂNG NHẬP</div>
         </div>
       </div>
     </div>
@@ -72,27 +72,27 @@
   <!-- MAIN APPLICATION SHELL -->
   <div class="flex-1 flex overflow-hidden">
 
-    <!-- SIDEBAR NAVIGATION (STREAMLINED) -->
+    <!-- SIDEBAR NAVIGATION (STREAMLINED HYBRID) -->
     <aside class="w-60 border-r border-slate-800 bg-slate-900/60 flex flex-col flex-shrink-0 select-none">
-      <div class="p-3 text-[10px] font-bold text-slate-400 uppercase tracking-wider font-mono">Mission Control</div>
+      <div class="p-3 text-[10px] font-bold text-slate-400 uppercase tracking-wider font-mono">Điều phối chính</div>
       <nav class="flex-1 overflow-y-auto space-y-1 px-2 text-xs">
         <a href="#missions" data-screen="missions" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition active">
           <i class="fa-solid fa-sitemap w-4 text-center text-amber-400"></i> <span>Mission Control</span>
         </a>
         <a href="#projects" data-screen="projects" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-folder-tree w-4 text-center text-emerald-400"></i> <span>Projects</span>
+          <i class="fa-solid fa-folder-tree w-4 text-center text-emerald-400"></i> <span>Dự án (Projects)</span>
         </a>
         <a href="#task-board" data-screen="task-board" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-table-columns w-4 text-center"></i> <span>Task Board</span>
+          <i class="fa-solid fa-table-columns w-4 text-center"></i> <span>Bảng Task</span>
         </a>
         <a href="#git" data-screen="git" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-brands fa-git-alt w-4 text-center text-orange-400"></i> <span>Git &amp; Branches</span>
+          <i class="fa-brands fa-git-alt w-4 text-center text-orange-400"></i> <span>Git &amp; Branch</span>
         </a>
         <a href="#pull-requests" data-screen="pull-requests" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-code-pull-request w-4 text-center"></i> <span>Pull / Merge Requests</span>
+          <i class="fa-solid fa-code-pull-request w-4 text-center"></i> <span>Pull / Merge Request</span>
         </a>
         <a href="#integrations" data-screen="integrations" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-plug w-4 text-center"></i> <span>Integrations</span>
+          <i class="fa-solid fa-plug w-4 text-center"></i> <span>Kết nối Bot &amp; IDE</span>
         </a>
 
         <details class="pt-3 mt-3 border-t border-slate-800/80">
@@ -101,31 +101,31 @@
           </summary>
           <div class="space-y-0.5 mt-1">
             <a href="#overview" data-screen="overview" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
-              <i class="fa-solid fa-gauge-high w-4 text-center"></i> <span>Overview Dashboard</span>
+              <i class="fa-solid fa-gauge-high w-4 text-center"></i> <span>Tổng quan (Overview)</span>
             </a>
             <a href="#agents" data-screen="agents" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
-              <i class="fa-solid fa-robot w-4 text-center"></i> <span>Agent Management</span>
+              <i class="fa-solid fa-robot w-4 text-center"></i> <span>Quản lý Agent</span>
             </a>
             <a href="#agent-monitor" data-screen="agent-monitor" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
-              <i class="fa-solid fa-heart-pulse w-4 text-center"></i> <span>Agent Monitor</span>
+              <i class="fa-solid fa-heart-pulse w-4 text-center"></i> <span>Theo dõi Agent</span>
             </a>
             <a href="#workspace" data-screen="workspace" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
-              <i class="fa-solid fa-lock w-4 text-center"></i> <span>Workspace Locks</span>
+              <i class="fa-solid fa-lock w-4 text-center"></i> <span>Khóa File (Locks)</span>
             </a>
             <a href="#quality" data-screen="quality" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
               <i class="fa-solid fa-shield-halved w-4 text-center"></i> <span>Quality Gates</span>
             </a>
             <a href="#review" data-screen="review" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
-              <i class="fa-solid fa-user-check w-4 text-center"></i> <span>Review Center</span>
+              <i class="fa-solid fa-user-check w-4 text-center"></i> <span>Trung tâm Review</span>
             </a>
             <a href="#db-policies" data-screen="db-policies" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
               <i class="fa-solid fa-database w-4 text-center"></i> <span>Database &amp; SQL</span>
             </a>
             <a href="#security" data-screen="security" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
-              <i class="fa-solid fa-key w-4 text-center"></i> <span>Security &amp; RBAC</span>
+              <i class="fa-solid fa-key w-4 text-center"></i> <span>Bảo mật &amp; RBAC</span>
             </a>
             <a href="#settings" data-screen="settings" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
-              <i class="fa-solid fa-sliders w-4 text-center"></i> <span>Settings</span>
+              <i class="fa-solid fa-sliders w-4 text-center"></i> <span>Cài đặt (Settings)</span>
             </a>
           </div>
         </details>
@@ -174,9 +174,9 @@
       if (wsReconnectTimeout) clearTimeout(wsReconnectTimeout);
       const token = localStorage.getItem('pamc_token');
       if (!token) {
-        document.getElementById('ws-status-text').textContent = 'AUTH REQUIRED';
+        document.getElementById('ws-status-text').textContent = 'Cần đăng nhập';
         document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400';
-        showLoginModal('Authentication required. Please log in or enter an admin token.');
+        showLoginModal('Vui lòng đăng nhập để truy cập hệ thống (mặc định: admin / admin).');
         return;
       }
 
@@ -201,7 +201,7 @@
         try {
           const envelope = JSON.parse(event.data);
           if (envelope.type === 'CONNECTED') {
-            document.getElementById('ws-status-text').textContent = 'WEBSOCKET CONNECTED';
+            document.getElementById('ws-status-text').textContent = 'Đã kết nối Realtime';
             document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400';
             refreshData();
             return;
@@ -217,11 +217,11 @@
 
       ws.onclose = (event) => {
         if (event.code === 4001) {
-          document.getElementById('ws-status-text').textContent = 'UNAUTHORIZED';
+          document.getElementById('ws-status-text').textContent = 'Hết phiên đăng nhập';
           document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400';
-          showLoginModal('Session expired or invalid token. Please log in again.');
+          showLoginModal('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
         } else {
-          document.getElementById('ws-status-text').textContent = 'DISCONNECTED (RETRYING)';
+          document.getElementById('ws-status-text').textContent = 'Mất kết nối (đang thử lại)';
           document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400';
           wsReconnectTimeout = setTimeout(initWebSocket, 3000);
         }
@@ -281,27 +281,27 @@
       content.innerHTML = `
         <div class="flex items-center justify-between border-b border-slate-800 pb-3">
           <h3 class="font-bold text-white flex items-center gap-2">
-            <i class="fa-solid fa-lock text-brand-400"></i> PAMC Authentication
+            <i class="fa-solid fa-lock text-brand-400"></i> Đăng nhập PAMC
           </h3>
           <button onclick="closeModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
         </div>
         ${message ? `<div class="p-2.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">${message}</div>` : ''}
         <div class="space-y-3 text-xs">
           <div>
-            <label class="block text-slate-400 mb-1">Username</label>
+            <label class="block text-slate-400 mb-1">Tài khoản (Username)</label>
             <input id="login-username" type="text" value="admin" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white" placeholder="admin">
           </div>
           <div>
-            <label class="block text-slate-400 mb-1">Password</label>
-            <input id="login-password" type="password" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white" placeholder="Enter password">
+            <label class="block text-slate-400 mb-1">Mật khẩu (Password)</label>
+            <input id="login-password" type="password" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white" placeholder="Nhập mật khẩu (mặc định: admin)">
           </div>
           <div class="pt-2 border-t border-slate-800">
-            <label class="block text-slate-400 mb-1">Or Direct API Token</label>
+            <label class="block text-slate-400 mb-1">Hoặc dùng API Token</label>
             <input id="login-token" type="password" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white font-mono text-[11px]" placeholder="pamc_sec_...">
           </div>
         </div>
         <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-800 text-xs">
-          <button onclick="handleLoginSubmit()" class="px-4 py-2 rounded bg-brand-600 hover:bg-brand-500 text-white font-medium">Log In</button>
+          <button onclick="handleLoginSubmit()" class="px-4 py-2 rounded bg-brand-600 hover:bg-brand-500 text-white font-medium">Đăng nhập</button>
         </div>
       `;
     }
@@ -1105,15 +1105,15 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
       c.innerHTML = `
         <div class="flex items-center justify-between">
           <div>
-            <h1 class="text-xl font-bold text-white">Project Registry</h1>
-            <p class="text-xs text-slate-400 mt-1">Managed repositories, default branches, and quality policies</p>
+            <h1 class="text-xl font-bold text-white">Danh sách Dự án (Projects)</h1>
+            <p class="text-xs text-slate-400 mt-1">Quản lý repo, nhánh mặc định, module con và chính sách kiểm tra chất lượng</p>
           </div>
           <div class="flex items-center gap-2">
             <button onclick="openScanProjectsModal()" class="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white font-medium flex items-center gap-2">
-              <i class="fa-solid fa-magnifying-glass-plus"></i> Scan Folder
+              <i class="fa-solid fa-magnifying-glass-plus"></i> Scan thư mục
             </button>
             <button onclick="openCreateProjectModal()" class="px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium flex items-center gap-2">
-              <i class="fa-solid fa-plus"></i> New Project
+              <i class="fa-solid fa-plus"></i> Thêm Project
             </button>
           </div>
         </div>
@@ -1139,8 +1139,8 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
                 </div>
               ` : ''}
               <div class="pt-2 border-t border-slate-800 flex items-center justify-between text-xs">
-                <span class="text-emerald-400 text-[10px] font-mono"><i class="fa-solid fa-shield"></i> Strict Quality Policy Active</span>
-                <button onclick="navigate('task-board')" class="text-brand-400 hover:underline">View Board &rarr;</button>
+                <span class="text-emerald-400 text-[10px] font-mono"><i class="fa-solid fa-shield"></i> Đang bật Quality Policy</span>
+                <button onclick="navigate('task-board')" class="text-brand-400 hover:underline">Xem Task Board &rarr;</button>
               </div>
             </div>
           `).join('')}
@@ -1154,15 +1154,15 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
       c.innerHTML = `
         <div class="flex items-center justify-between">
           <div>
-            <h1 class="text-xl font-bold text-white">Task Board</h1>
-            <p class="text-xs text-slate-400 mt-1">Central task lifecycle dispatch plane with atomic execution leases</p>
+            <h1 class="text-xl font-bold text-white">Bảng Task (Task Board)</h1>
+            <p class="text-xs text-slate-400 mt-1">Theo dõi trạng thái từng task và điều phối lease cho Agent</p>
           </div>
           <div class="flex items-center gap-3">
             <button onclick="triggerPullTask()" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs text-white font-medium flex items-center gap-2">
-              <i class="fa-solid fa-hand-holding-hand"></i> Agent Pull Work
+              <i class="fa-solid fa-hand-holding-hand"></i> Bot tự nhận việc
             </button>
             <button onclick="openCreateTaskModal()" class="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium flex items-center gap-2">
-              <i class="fa-solid fa-plus"></i> Create Task
+              <i class="fa-solid fa-plus"></i> Tạo Task
             </button>
           </div>
         </div>
@@ -2262,22 +2262,22 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
       container.innerHTML = `
         <div class="flex items-center justify-between border-b border-slate-800 pb-3">
           <h3 class="font-bold text-sm text-white flex items-center gap-2">
-            <i class="fa-solid fa-magnifying-glass-plus text-emerald-400"></i> Scan Workspace Folder
+            <i class="fa-solid fa-magnifying-glass-plus text-emerald-400"></i> Quét thư mục Project (Scan Workspace)
           </h3>
           <button onclick="closeModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div class="space-y-3 text-xs">
           <div class="flex gap-2">
             <input id="scan-root-path" type="text" value="/Users/it/Documents" class="flex-1 px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white font-mono" />
-            <button onclick="runProjectScan()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Scan</button>
+            <button onclick="runProjectScan()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Quét (Scan)</button>
           </div>
           <div id="scan-results-list" class="max-h-72 overflow-y-auto space-y-2 border border-slate-800 rounded-lg p-2 bg-slate-950/60">
-            <div class="text-slate-500 text-center py-6">Click Scan to discover projects, Cursor rules, and skills.</div>
+            <div class="text-slate-500 text-center py-6">Bấm Quét để tìm Project, Workspace, Rules &amp; Skills.</div>
           </div>
         </div>
         <div class="pt-3 flex justify-end gap-2">
-          <button onclick="closeModal()" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs">Cancel</button>
-          <button onclick="importScannedProjects()" class="px-4 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-medium">Import Selected</button>
+          <button onclick="closeModal()" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs">Hủy</button>
+          <button onclick="importScannedProjects()" class="px-4 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-medium">Import đã chọn</button>
         </div>
       `;
       runProjectScan();
