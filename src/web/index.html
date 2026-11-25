@@ -615,6 +615,72 @@
       refreshData();
     }
 
+    let lastIdeSessions = [];
+    async function openIdeSessionsModal() {
+      const container = document.getElementById('modal-content');
+      document.getElementById('modal-container').classList.remove('hidden');
+      container.innerHTML = `
+        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+          <h3 class="font-bold text-sm text-white flex items-center gap-2">
+            <i class="fa-solid fa-arrows-down-to-line text-purple-400"></i> Đọc ngược Task từ IDE (Antigravity &amp; Cursor)
+          </h3>
+          <button onclick="closeModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div id="ide-sessions-list" class="max-h-80 overflow-y-auto space-y-2 text-xs py-2">
+          <div class="text-slate-400 text-center py-6"><i class="fa-solid fa-spinner fa-spin"></i> Đang quét lịch sử chat trong Antigravity &amp; Cursor...</div>
+        </div>
+        <div class="pt-3 flex justify-end gap-2 border-t border-slate-800">
+          <button onclick="closeModal()" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs">Hủy</button>
+          <button onclick="importSelectedIdeSessions()" class="px-4 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium">Đồng bộ vào PAMC</button>
+        </div>
+      `;
+
+      try {
+        const res = await api('/api/integrations/ide-sessions');
+        const listEl = document.getElementById('ide-sessions-list');
+        lastIdeSessions = [...(res.antigravity || []), ...(res.cursor || [])]
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+        if (lastIdeSessions.length === 0) {
+          listEl.innerHTML = '<div class="text-slate-500 text-center py-6">Chưa tìm thấy phiên chat nào trong IDE trên máy.</div>';
+          return;
+        }
+
+        listEl.innerHTML = lastIdeSessions.map((s, idx) => `
+          <label class="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 cursor-pointer">
+            <input type="checkbox" class="ide-sess-chk mt-1" value="${idx}" ${s.alreadyImported ? 'disabled' : ''} />
+            <div class="flex-1 min-w-0 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold text-white truncate">${s.title}</span>
+                ${s.alreadyImported
+                  ? '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px] font-mono">ĐÃ ĐỒNG BỘ</span>'
+                  : `<span class="px-1.5 py-0.5 rounded ${s.provider === 'cursor' ? 'bg-cyan-500/15 text-cyan-300' : 'bg-amber-500/15 text-amber-300'} text-[10px] font-mono">${s.provider}</span>`}
+              </div>
+              <div class="text-[10px] font-mono text-slate-400 flex items-center justify-between">
+                <span>Project khớp: <span class="text-emerald-400">${s.matchedProjectName || 'Mặc định'}</span></span>
+                <span>${s.messageCount} bước/tin &bull; ${s.updatedAt ? new Date(s.updatedAt).toLocaleString() : ''}</span>
+              </div>
+            </div>
+          </label>
+        `).join('');
+      } catch (err) {
+        document.getElementById('ide-sessions-list').innerHTML = `<div class="text-rose-400 text-xs p-3">Lỗi đọc IDE: ${err.message}</div>`;
+      }
+    }
+
+    async function importSelectedIdeSessions() {
+      const chks = Array.from(document.querySelectorAll('.ide-sess-chk:checked'));
+      if (chks.length === 0) return alert('Hãy chọn ít nhất 1 phiên chat để đồng bộ.');
+      const selected = chks.map(c => lastIdeSessions[parseInt(c.value, 10)]).filter(Boolean);
+      const res = await api('/api/integrations/ide-sessions/import', {
+        method: 'POST',
+        body: JSON.stringify({ sessions: selected })
+      });
+      closeModal();
+      await refreshData();
+      alert(`✓ Đã đồng bộ ${res.importedCount} phiên từ IDE vào PAMC!`);
+    }
+
     function openJiraImportModal() {
       const container = document.getElementById('modal-content');
       document.getElementById('modal-container').classList.remove('hidden');
@@ -691,6 +757,9 @@
           <div class="flex items-center gap-2">
             <button onclick="refreshData()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 font-medium flex items-center gap-2">
               <i class="fa-solid fa-rotate"></i> Làm mới
+            </button>
+            <button onclick="openIdeSessionsModal()" class="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-xs text-white font-medium flex items-center gap-2">
+              <i class="fa-solid fa-arrows-down-to-line"></i> Đọc từ IDE
             </button>
             <button onclick="openJiraImportModal()" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs text-white font-medium flex items-center gap-2">
               <i class="fa-brands fa-jira"></i> Nhập từ Jira

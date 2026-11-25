@@ -40,6 +40,7 @@ import { DatabasePolicyGuard } from '../security/db-policy.js';
 import { CursorConnector } from '../mcp/cursor-connector.js';
 import { scanProjectsDirectory, loadProjectConventions } from '../planning/project-scanner.js';
 import { jiraImporter } from '../planning/jira-importer.js';
+import { ideSessionWatcher } from '../planning/ide-session-watcher.js';
 import { eventBus } from '../core/event-bus.js';
 
 export interface ServerConfig {
@@ -1076,6 +1077,94 @@ export class PamcServer {
         });
 
         return this.sendJson(req, res, 201, { issue, mission: created.mission, tasks: created.tasks });
+      }
+
+      if (pathname === '/api/integrations/ide-sessions' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'mission:read')) return;
+        const projects = this.projectRepo.list();
+        const existingMissions = this.missionRepo.list({});
+        const importedIds = new Set(
+          existingMissions
+            .map((m) => m.context?.ideSessionId)
+            .filter((id): id is string => typeof id === 'string')
+        );
+
+        const antigravity = ideSessionWatcher.scanAntigravitySessions(projects, 12).map((s) => ({
+          ...s,
+          alreadyImported: importedIds.has(s.sessionId)
+        }));
+        const cursor = ideSessionWatcher.scanCursorSessions(projects, 12).map((s) => ({
+          ...s,
+          alreadyImported: importedIds.has(s.sessionId)
+        }));
+
+        return this.sendJson(req, res, 200, { antigravity, cursor });
+      }
+
+      if (pathname === '/api/integrations/ide-sessions/import' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:create')) return;
+        const body = await this.parseJsonBody(req);
+        const sessions = Array.isArray(body.sessions) ? body.sessions : [body];
+        const projects = this.projectRepo.list();
+        const existingMissions = this.missionRepo.list({});
+        const importedIds = new Set(
+          existingMissions
+            .map((m) => m.context?.ideSessionId)
+            .filter((id): id is string => typeof id === 'string')
+        );
+
+        const imported: any[] = [];
+        for (const s of sessions) {
+          if (!s.sessionId || importedIds.has(s.sessionId)) continue;
+          const projId = s.projectId || s.matchedProjectId || projects[0]?.id;
+          if (!projId) continue;
+
+          const created = await this.missionEngine.createMission({
+            projectId: projId,
+            title: `[${String(s.provider || 'IDE').toUpperCase()}] ${String(s.title || 'IDE Session')}`,
+            description: String(s.firstPrompt || s.title || ''),
+            priority: 'MEDIUM',
+            riskLevel: 'LOW',
+            autoPlan: false,
+            context: {
+              ideSessionId: s.sessionId,
+              ideProvider: s.provider,
+              importedFromIde: true
+            }
+          });
+
+          // Create a tracked task reflecting the IDE work and save initial chat context
+          const agentId = s.provider === 'cursor' ? 'agent-cursor' : 'agent-antigravity';
+          this.taskRepo.create({
+            projectId: projId,
+            missionId: created.mission.id,
+            title: `[${s.provider === 'cursor' ? 'Cursor IDE' : 'Antigravity IDE'}] ${String(s.title || 'Session Task')}`,
+            description: String(s.firstPrompt || ''),
+            status: 'IN_PROGRESS',
+            priority: 'MEDIUM',
+            riskLevel: 'LOW',
+            requiredRole: s.provider === 'cursor' ? 'FRONTEND_DEV' : 'ARCHITECT',
+            requiredSpecialization: 'TYPESCRIPT',
+            assignedAgentId: agentId,
+            dependencies: [],
+            acceptanceCriteria: ['Synced from local IDE conversation'],
+            filesAffected: [],
+            startedAt: s.updatedAt || Date.now()
+          });
+
+          this.chatRepo.addMessage({
+            missionId: created.mission.id,
+            sender: 'USER',
+            agentId,
+            content: String(s.firstPrompt || s.title || ''),
+            filesChanged: []
+          });
+
+          importedIds.add(s.sessionId);
+          imported.push(created.mission);
+        }
+
+        return this.sendJson(req, res, 201, { importedCount: imported.length, imported });
       }
 
       if (pathname === '/api/system/shutdown' && method === 'POST') {

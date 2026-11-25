@@ -1,0 +1,193 @@
+/**
+ * PAMC IDE Session Watcher (Reverse Reader)
+ * Reads local conversation sessions from Google Antigravity (~/.gemini/antigravity/brain)
+ * and Cursor IDE (~/Library/Application Support/Cursor/User/globalStorage/state.vscdb)
+ * so tasks initiated directly inside IDEs can be synced back into PAMC Mission Control.
+ */
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as os from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import type { Project } from '../core/types.js';
+
+export interface DiscoveredIdeSession {
+  sessionId: string;
+  provider: 'antigravity' | 'cursor';
+  title: string;
+  firstPrompt: string;
+  messageCount: number;
+  updatedAt: number;
+  matchedProjectId: string | null;
+  matchedProjectName: string | null;
+  alreadyImported?: boolean;
+}
+
+export class IdeSessionWatcher {
+  private antigravityBrainDir: string;
+  private cursorGlobalDbPath: string;
+
+  constructor(options?: { antigravityBrainDir?: string; cursorGlobalDbPath?: string }) {
+    this.antigravityBrainDir =
+      options?.antigravityBrainDir || path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
+    this.cursorGlobalDbPath =
+      options?.cursorGlobalDbPath ||
+      path.join(os.homedir(), 'Library', 'Application Support', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+  }
+
+  private matchProject(text: string, projects: Project[]): Project | null {
+    const lower = text.toLowerCase();
+    for (const p of projects) {
+      if (lower.includes(p.repoPath.toLowerCase()) || lower.includes(p.name.toLowerCase())) {
+        return p;
+      }
+      for (const sp of p.subProjects || []) {
+        if (lower.includes(sp.repoPath.toLowerCase()) || lower.includes(sp.name.toLowerCase())) {
+          return p;
+        }
+      }
+    }
+    return projects[0] || null;
+  }
+
+  /**
+   * Scan recent Antigravity IDE sessions from transcript.jsonl files
+   */
+  scanAntigravitySessions(projects: Project[] = [], limit: number = 15): DiscoveredIdeSession[] {
+    if (!fs.existsSync(this.antigravityBrainDir)) return [];
+
+    const candidates: Array<{ sessionId: string; transcriptPath: string; mtimeMs: number }> = [];
+    try {
+      for (const entry of fs.readdirSync(this.antigravityBrainDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name === 'tempmediaStorage') continue;
+        const transcriptPath = path.join(
+          this.antigravityBrainDir,
+          entry.name,
+          '.system_generated',
+          'logs',
+          'transcript.jsonl'
+        );
+        if (fs.existsSync(transcriptPath)) {
+          const stat = fs.statSync(transcriptPath);
+          candidates.push({ sessionId: entry.name, transcriptPath, mtimeMs: stat.mtimeMs });
+        }
+      }
+    } catch {
+      return [];
+    }
+
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const results: DiscoveredIdeSession[] = [];
+
+    for (const item of candidates.slice(0, limit)) {
+      try {
+        const raw = fs.readFileSync(item.transcriptPath, 'utf8');
+        const lines = raw.split('\n').filter(Boolean);
+        let firstPrompt = '';
+        for (const line of lines) {
+          try {
+            const obj = JSON.parse(line);
+            if (obj.type === 'USER_INPUT' && obj.content) {
+              firstPrompt = String(obj.content).trim();
+              break;
+            }
+          } catch {}
+        }
+        if (!firstPrompt) continue;
+        const cleanTitle = firstPrompt.replace(/\s+/g, ' ').slice(0, 80);
+        const matched = this.matchProject(firstPrompt, projects);
+        results.push({
+          sessionId: item.sessionId,
+          provider: 'antigravity',
+          title: cleanTitle,
+          firstPrompt: firstPrompt.slice(0, 1200),
+          messageCount: lines.length,
+          updatedAt: Math.round(item.mtimeMs),
+          matchedProjectId: matched?.id || null,
+          matchedProjectName: matched?.name || null
+        });
+      } catch {}
+    }
+
+    return results;
+  }
+
+  /**
+   * Scan recent Cursor IDE composer/chat sessions from globalStorage/state.vscdb (read-only)
+   */
+  scanCursorSessions(projects: Project[] = [], limit: number = 15): DiscoveredIdeSession[] {
+    if (!fs.existsSync(this.cursorGlobalDbPath)) return [];
+
+    let db: DatabaseSync | null = null;
+    try {
+      db = new DatabaseSync(this.cursorGlobalDbPath, { readOnly: true });
+      const rows = db
+        .prepare("SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%';")
+        .all() as Array<{ key: string; value: string }>;
+
+      const parsed: Array<{
+        composerId: string;
+        name: string;
+        updatedAt: number;
+        msgCount: number;
+        firstBubbleId?: string;
+      }> = [];
+
+      for (const r of rows) {
+        try {
+          const d = JSON.parse(String(r.value));
+          const headers = d.fullConversationHeadersOnly || d.conversation || [];
+          if (!d.name || !Array.isArray(headers) || headers.length === 0) continue;
+          const composerId = String(r.key).replace('composerData:', '');
+          parsed.push({
+            composerId,
+            name: String(d.name),
+            updatedAt: Number(d.lastUpdatedAt || d.createdAt || 0),
+            msgCount: headers.length,
+            firstBubbleId: headers[0]?.bubbleId
+          });
+        } catch {}
+      }
+
+      parsed.sort((a, b) => b.updatedAt - a.updatedAt);
+
+      const results: DiscoveredIdeSession[] = [];
+      for (const item of parsed.slice(0, limit)) {
+        let firstPrompt = item.name;
+        if (item.firstBubbleId) {
+          try {
+            const bRow = db
+              .prepare('SELECT value FROM cursorDiskKV WHERE key = ?;')
+              .get(`bubbleId:${item.composerId}:${item.firstBubbleId}`) as { value?: string } | undefined;
+            if (bRow?.value) {
+              const b = JSON.parse(String(bRow.value));
+              if (b.text) firstPrompt = String(b.text).trim();
+            }
+          } catch {}
+        }
+
+        const matched = this.matchProject(`${item.name}\n${firstPrompt}`, projects);
+        results.push({
+          sessionId: item.composerId,
+          provider: 'cursor',
+          title: item.name.slice(0, 80),
+          firstPrompt: firstPrompt.slice(0, 1200),
+          messageCount: item.msgCount,
+          updatedAt: item.updatedAt,
+          matchedProjectId: matched?.id || null,
+          matchedProjectName: matched?.name || null
+        });
+      }
+
+      return results;
+    } catch {
+      return [];
+    } finally {
+      try {
+        db?.close();
+      } catch {}
+    }
+  }
+}
+
+export const ideSessionWatcher = new IdeSessionWatcher();
