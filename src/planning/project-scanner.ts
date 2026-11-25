@@ -14,6 +14,7 @@ export interface ScannedProject {
   slug: string;
   repoPath: string;
   defaultBranch: string;
+  remoteUrl?: string;
   stacks: string[];
   hasGit: boolean;
   isMultiRepoGroup?: boolean;
@@ -67,6 +68,20 @@ function readGitBranchFast(repoPath: string): string {
     return match ? match[1] : 'main';
   } catch {
     return 'main';
+  }
+}
+
+function readGitRemoteFast(repoPath: string): string | undefined {
+  try {
+    const cfgPath = path.join(repoPath, '.git', 'config');
+    if (!fs.existsSync(cfgPath)) return undefined;
+    const content = fs.readFileSync(cfgPath, 'utf8');
+    const originSection = content.match(/\[remote\s+"origin"\]([\s\S]*?)(?=\n\[|$)/);
+    if (!originSection) return undefined;
+    const urlMatch = originSection[1].match(/^\s*url\s*=\s*(.+)$/m);
+    return urlMatch ? urlMatch[1].trim() : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -209,6 +224,7 @@ function detectSubProjects(parentDir: string): ProjectSubModule[] {
         relativePath: entry.name,
         repoPath: detected.repoPath,
         defaultBranch: detected.defaultBranch,
+        remoteUrl: detected.remoteUrl,
         stacks: detected.stacks,
         ruleFiles: detected.ruleFiles,
         skillFiles: detected.skillFiles
@@ -268,6 +284,7 @@ function detectSingleProject(dirPath: string): ScannedProject | null {
     slug,
     repoPath: path.resolve(dirPath),
     defaultBranch: hasGit ? readGitBranchFast(dirPath) : 'main',
+    remoteUrl: hasGit ? readGitRemoteFast(dirPath) : undefined,
     stacks: stacks.length > 0 ? stacks : ['Git Repository'],
     hasGit,
     subProjects: [],

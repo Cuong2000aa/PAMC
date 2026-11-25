@@ -827,6 +827,22 @@ export class PamcServer {
       }
 
       // Git Operations
+      if (pathname === '/api/git/branches' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'git:read')) return;
+        const repoPath = (parsedUrl.query.repoPath as string) || process.cwd();
+        let currentBranch = 'main';
+        let branches: string[] = [];
+        let remoteUrl = '';
+        let provider: string = 'github';
+        try {
+          currentBranch = await this.gitManager.runGit(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
+          const rawBranches = await this.gitManager.runGit(repoPath, ['branch', '--format=%(refname:short)']);
+          branches = rawBranches ? rawBranches.split('\n').map((b) => b.trim()).filter(Boolean) : [currentBranch];
+          remoteUrl = await this.gitManager.runGit(repoPath, ['remote', 'get-url', 'origin']).catch(() => '');
+          provider = await this.gitManager.detectProvider(repoPath);
+        } catch {}
+        return this.sendJson(req, res, 200, { repoPath, currentBranch, branches, remoteUrl, provider });
+      }
       if (pathname === '/api/git/status' && method === 'GET') {
         if (!this.checkPermission(req, res, 'git:read')) return;
         const repoPath = (parsedUrl.query.repoPath as string) || process.cwd();

@@ -91,8 +91,12 @@ export class MissionEngine {
       throw new Error(`Project ${mission.projectId} not found`);
     }
 
-    // 1. Analyze repository architecture
-    const repoProfile = await technicalPlanner.analyzeRepository(project.repoPath);
+    // 1. Analyze repository architecture (supporting targeted sub-app/module path)
+    const targetRepoPath =
+      typeof mission.context?.targetRepoPath === 'string' && mission.context.targetRepoPath.trim()
+        ? mission.context.targetRepoPath.trim()
+        : project.repoPath;
+    const repoProfile = await technicalPlanner.analyzeRepository(targetRepoPath);
 
     // 2. Generate planned task definitions
     const plannedDefinitions = technicalPlanner.decomposeMission({
@@ -128,7 +132,8 @@ export class MissionEngine {
         acceptanceCriteria: def.acceptanceCriteria,
         filesAffected: def.filesAffected,
         scopePolicy: def.scopePolicy,
-        gitBranch: mission.gitBranch
+        gitBranch: mission.gitBranch,
+        workspacePath: targetRepoPath
       });
 
       taskIndexMap.set(i, task.id);

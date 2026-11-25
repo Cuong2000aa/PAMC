@@ -173,6 +173,7 @@ export interface ProjectSubModule {
   relativePath: string;
   repoPath: string;
   defaultBranch: string;
+  remoteUrl?: string;
   stacks: string[];
   ruleFiles?: string[];
   skillFiles?: string[];

@@ -2483,49 +2483,103 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
       container.innerHTML = `
         <div class="flex items-center justify-between border-b border-slate-800 pb-3">
           <h3 class="font-bold text-sm text-white flex items-center gap-2">
-            <i class="fa-solid fa-flag-checkered text-amber-400"></i> Launch Engineering Mission
+            <i class="fa-solid fa-flag-checkered text-amber-400"></i> Tạo Mission mới
           </h3>
           <button onclick="closeModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
         </div>
-        <div class="space-y-4 text-xs">
+        <div class="space-y-3 text-xs">
           <div>
-            <label class="block text-slate-400 mb-1">Target Project</label>
-            <select id="modal-mission-project" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white">
+            <label class="block text-slate-400 mb-1">Dự án (Target Project)</label>
+            <select id="modal-mission-project" onchange="onMissionProjectChanged()" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white">
               ${state.projects.map(p => `<option value="${p.id}">${p.name} (${p.repoPath})</option>`).join('')}
             </select>
           </div>
+          <div id="modal-mission-subproj-wrap" class="hidden">
+            <label class="block text-slate-400 mb-1">App / Module con (Sub-Repo)</label>
+            <select id="modal-mission-subproj" onchange="onMissionTargetChanged()" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-cyan-300 font-mono"></select>
+          </div>
+          <div id="modal-mission-remote-info" class="text-[10px] font-mono text-slate-400 truncate"></div>
           <div>
-            <label class="block text-slate-400 mb-1">Mission Title</label>
-            <input id="modal-mission-title" type="text" placeholder="e.g. Implement Authentication and Security Hardening" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white" />
+            <label class="block text-slate-400 mb-1">Tên Mission (Title)</label>
+            <input id="modal-mission-title" type="text" placeholder="VD: Thêm màn hình giỏ hàng hoặc Sửa API orders" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white" />
           </div>
           <div>
-            <label class="block text-slate-400 mb-1">Mission Objectives / Scope</label>
-            <textarea id="modal-mission-desc" rows="3" placeholder="Describe the technical requirements, files to be affected, and success criteria..." class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white"></textarea>
+            <label class="block text-slate-400 mb-1">Yêu cầu chi tiết (Mô tả như chat với Cursor)</label>
+            <textarea id="modal-mission-desc" rows="3" placeholder="VD: Kiểm tra bảng orders qua DBeaver, thêm API GET /orders/summary và viết test..." class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white"></textarea>
           </div>
           <div>
-            <label class="block text-slate-400 mb-1">Target Git Branch</label>
-            <input id="modal-mission-branch" type="text" value="main" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white font-mono" />
+            <label class="block text-slate-400 mb-1">Nhánh Git (Tự bắt từ repo, có thể sửa)</label>
+            <input id="modal-mission-branch" list="modal-mission-branch-list" type="text" value="main" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white font-mono" />
+            <datalist id="modal-mission-branch-list"></datalist>
           </div>
           <div class="flex items-center gap-2 pt-1">
             <input type="checkbox" id="modal-mission-autoplan" checked class="rounded bg-slate-800 border-slate-700 text-brand-600 focus:ring-brand-500" />
-            <label for="modal-mission-autoplan" class="text-slate-300">Automatically analyze repo and generate Task DAG immediately</label>
+            <label for="modal-mission-autoplan" class="text-slate-300">Tự động phân tích repo &amp; tạo Pipeline DAG ngay</label>
           </div>
         </div>
         <div class="flex justify-end gap-3 pt-4 border-t border-slate-800">
-          <button onclick="closeModal()" class="px-3 py-1.5 rounded text-xs text-slate-400 hover:text-white">Cancel</button>
-          <button onclick="submitCreateMission()" class="px-4 py-1.5 rounded bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium">Create Mission</button>
+          <button onclick="closeModal()" class="px-3 py-1.5 rounded text-xs text-slate-400 hover:text-white">Hủy</button>
+          <button onclick="submitCreateMission()" class="px-4 py-1.5 rounded bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium">Tạo Mission</button>
         </div>
       `;
+      onMissionProjectChanged();
+    }
+
+    function onMissionProjectChanged() {
+      const projId = document.getElementById('modal-mission-project')?.value;
+      const proj = state.projects.find(p => p.id === projId);
+      const wrap = document.getElementById('modal-mission-subproj-wrap');
+      const subSel = document.getElementById('modal-mission-subproj');
+      if (!proj || !wrap || !subSel) return;
+
+      if (proj.subProjects && proj.subProjects.length > 0) {
+        wrap.classList.remove('hidden');
+        subSel.innerHTML = [
+          `<option value="">${proj.name} (Root · ${proj.defaultBranch || 'main'})</option>`,
+          ...proj.subProjects.map(sp => `<option value="${sp.repoPath}">${sp.relativePath} (${sp.defaultBranch || 'main'}${sp.remoteUrl ? ' · ' + sp.remoteUrl.split('/').pop() : ''})</option>`)
+        ].join('');
+      } else {
+        wrap.classList.add('hidden');
+        subSel.innerHTML = '';
+      }
+      onMissionTargetChanged();
+    }
+
+    async function onMissionTargetChanged() {
+      const projId = document.getElementById('modal-mission-project')?.value;
+      const proj = state.projects.find(p => p.id === projId);
+      const subPath = document.getElementById('modal-mission-subproj')?.value || '';
+      const targetPath = subPath || proj?.repoPath || '';
+      const branchInput = document.getElementById('modal-mission-branch');
+      const branchList = document.getElementById('modal-mission-branch-list');
+      const remoteInfo = document.getElementById('modal-mission-remote-info');
+      if (!targetPath || !branchInput) return;
+
+      try {
+        const info = await api(`/api/git/branches?repoPath=${encodeURIComponent(targetPath)}`);
+        branchInput.value = info.currentBranch || proj?.defaultBranch || 'main';
+        if (branchList && Array.isArray(info.branches)) {
+          branchList.innerHTML = info.branches.map(b => `<option value="${b}"></option>`).join('');
+        }
+        if (remoteInfo) {
+          remoteInfo.innerHTML = info.remoteUrl
+            ? `Remote (${info.provider}): <span class="text-emerald-400">${info.remoteUrl}</span>`
+            : `Path: <span class="text-slate-300">${targetPath}</span>`;
+        }
+      } catch {
+        branchInput.value = proj?.defaultBranch || 'main';
+      }
     }
 
     async function submitCreateMission() {
       const projectId = document.getElementById('modal-mission-project').value;
+      const subPath = document.getElementById('modal-mission-subproj')?.value || '';
       const title = document.getElementById('modal-mission-title').value.trim();
       const description = document.getElementById('modal-mission-desc').value.trim();
-      const targetBranch = document.getElementById('modal-mission-branch').value.trim() || 'main';
+      const gitBranch = document.getElementById('modal-mission-branch').value.trim() || 'main';
       const autoPlan = document.getElementById('modal-mission-autoplan').checked;
 
-      if (!title) return alert('Mission title is required');
+      if (!title) return alert('Vui lòng nhập Tên Mission');
 
       try {
         const created = await api('/api/missions', {
@@ -2534,19 +2588,18 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
             projectId,
             title,
             description,
-            targetBranch
+            gitBranch,
+            autoPlan,
+            context: subPath ? { targetRepoPath: subPath } : {}
           })
         });
 
-        if (autoPlan && created && created.id) {
-          await api(`/api/missions/${created.id}/plan`, { method: 'POST' });
-        }
-
         closeModal();
+        state.selectedMissionId = created?.mission?.id || null;
         await refreshData();
         navigate('missions');
       } catch (err) {
-        alert('Failed to create mission: ' + err.message);
+        alert('Lỗi tạo Mission: ' + err.message);
       }
     }
 
