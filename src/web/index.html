@@ -1195,8 +1195,10 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
                   <div class="text-[10px] font-mono text-slate-400 uppercase">Modules / Sub-Apps (${p.subProjects.length})</div>
                   <div class="flex flex-wrap gap-1.5">
                     ${p.subProjects.map(sp => `
-                      <span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-cyan-300" title="${sp.repoPath}">
-                        ${sp.relativePath || sp.name} <span class="text-slate-500">(${(sp.stacks || []).join('/')})</span>
+                      <span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-cyan-300 inline-flex items-center gap-1.5" title="${sp.repoPath}${sp.remoteUrl ? ' · ' + sp.remoteUrl : ''}">
+                        <span>${sp.name || sp.relativePath}</span>
+                        <span class="px-1 rounded bg-emerald-500/15 text-emerald-400">${sp.defaultBranch || 'main'}</span>
+                        <span class="text-slate-500">(${(sp.stacks || []).join('/')})</span>
                       </span>
                     `).join('')}
                   </div>
@@ -2508,9 +2510,9 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
             <textarea id="modal-mission-desc" rows="3" placeholder="VD: Kiểm tra bảng orders qua DBeaver, thêm API GET /orders/summary và viết test..." class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white"></textarea>
           </div>
           <div>
-            <label class="block text-slate-400 mb-1">Nhánh Git (Tự bắt từ repo, có thể sửa)</label>
-            <input id="modal-mission-branch" list="modal-mission-branch-list" type="text" value="main" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-white font-mono" />
-            <datalist id="modal-mission-branch-list"></datalist>
+            <label class="block text-slate-400 mb-1">Nhánh Git (Tự bắt nhánh đang code)</label>
+            <select id="modal-mission-branch-select" onchange="onMissionBranchSelectChanged()" class="w-full p-2 rounded bg-slate-800 border border-slate-700 text-emerald-400 font-mono"></select>
+            <input id="modal-mission-branch-custom" type="text" placeholder="Nhập tên nhánh mới (VD: feature/new-task)" class="hidden mt-2 w-full p-2 rounded bg-slate-800 border border-slate-700 text-white font-mono" />
           </div>
           <div class="flex items-center gap-2 pt-1">
             <input type="checkbox" id="modal-mission-autoplan" checked class="rounded bg-slate-800 border-slate-700 text-brand-600 focus:ring-brand-500" />
@@ -2534,10 +2536,14 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
 
       if (proj.subProjects && proj.subProjects.length > 0) {
         wrap.classList.remove('hidden');
-        subSel.innerHTML = [
-          `<option value="">${proj.name} (Root · ${proj.defaultBranch || 'main'})</option>`,
-          ...proj.subProjects.map(sp => `<option value="${sp.repoPath}">${sp.relativePath} (${sp.defaultBranch || 'main'}${sp.remoteUrl ? ' · ' + sp.remoteUrl.split('/').pop() : ''})</option>`)
-        ].join('');
+        const hasRootEntry = proj.subProjects.some(sp => sp.relativePath === '.');
+        const opts = hasRootEntry
+          ? proj.subProjects.map(sp => `<option value="${sp.repoPath}">${sp.name || sp.relativePath} (${sp.defaultBranch || 'main'}${sp.remoteUrl ? ' · ' + sp.remoteUrl.split('/').pop() : ''})</option>`)
+          : [
+              `<option value="">${proj.name} (Root · ${proj.defaultBranch || 'main'})</option>`,
+              ...proj.subProjects.map(sp => `<option value="${sp.repoPath}">${sp.name || sp.relativePath} (${sp.defaultBranch || 'main'}${sp.remoteUrl ? ' · ' + sp.remoteUrl.split('/').pop() : ''})</option>`)
+            ];
+        subSel.innerHTML = opts.join('');
       } else {
         wrap.classList.add('hidden');
         subSel.innerHTML = '';
@@ -2545,29 +2551,41 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
       onMissionTargetChanged();
     }
 
+    function onMissionBranchSelectChanged() {
+      const sel = document.getElementById('modal-mission-branch-select');
+      const custom = document.getElementById('modal-mission-branch-custom');
+      if (!sel || !custom) return;
+      custom.classList.toggle('hidden', sel.value !== '__custom__');
+    }
+
     async function onMissionTargetChanged() {
       const projId = document.getElementById('modal-mission-project')?.value;
       const proj = state.projects.find(p => p.id === projId);
       const subPath = document.getElementById('modal-mission-subproj')?.value || '';
       const targetPath = subPath || proj?.repoPath || '';
-      const branchInput = document.getElementById('modal-mission-branch');
-      const branchList = document.getElementById('modal-mission-branch-list');
+      const branchSel = document.getElementById('modal-mission-branch-select');
+      const customInput = document.getElementById('modal-mission-branch-custom');
       const remoteInfo = document.getElementById('modal-mission-remote-info');
-      if (!targetPath || !branchInput) return;
+      if (!targetPath || !branchSel) return;
+
+      if (customInput) customInput.classList.add('hidden');
 
       try {
         const info = await api(`/api/git/branches?repoPath=${encodeURIComponent(targetPath)}`);
-        branchInput.value = info.currentBranch || proj?.defaultBranch || 'main';
-        if (branchList && Array.isArray(info.branches)) {
-          branchList.innerHTML = info.branches.map(b => `<option value="${b}"></option>`).join('');
-        }
+        const current = info.currentBranch || proj?.defaultBranch || 'main';
+        const allBranches = Array.from(new Set([current, ...(info.branches || [])]));
+        branchSel.innerHTML = [
+          ...allBranches.map(b => `<option value="${b}" ${b === current ? 'selected' : ''}>${b}${b === current ? ' (đang code)' : ''}</option>`),
+          `<option value="__custom__">+ Tạo nhánh mới...</option>`
+        ].join('');
         if (remoteInfo) {
           remoteInfo.innerHTML = info.remoteUrl
             ? `Remote (${info.provider}): <span class="text-emerald-400">${info.remoteUrl}</span>`
             : `Path: <span class="text-slate-300">${targetPath}</span>`;
         }
       } catch {
-        branchInput.value = proj?.defaultBranch || 'main';
+        const fallback = proj?.defaultBranch || 'main';
+        branchSel.innerHTML = `<option value="${fallback}" selected>${fallback}</option><option value="__custom__">+ Tạo nhánh mới...</option>`;
       }
     }
 
@@ -2576,7 +2594,9 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
       const subPath = document.getElementById('modal-mission-subproj')?.value || '';
       const title = document.getElementById('modal-mission-title').value.trim();
       const description = document.getElementById('modal-mission-desc').value.trim();
-      const gitBranch = document.getElementById('modal-mission-branch').value.trim() || 'main';
+      const branchSelVal = document.getElementById('modal-mission-branch-select')?.value || 'main';
+      const customBranchVal = document.getElementById('modal-mission-branch-custom')?.value.trim() || '';
+      const gitBranch = (branchSelVal === '__custom__' ? customBranchVal : branchSelVal) || 'main';
       const autoPlan = document.getElementById('modal-mission-autoplan').checked;
 
       if (!title) return alert('Vui lòng nhập Tên Mission');

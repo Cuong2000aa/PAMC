@@ -321,9 +321,22 @@ export function scanProjectsDirectory(rootPath: string, _maxDepth: number = 2): 
     const workspaceFiles = detectCodeWorkspaceInfo(fullPath);
 
     if (rootProject) {
-      // Monorepo / workspace project (e.g. Mobile_ACFC with dominos-app, PPApp)
+      // Monorepo / workspace project (e.g. Mobile_ACFC with root acfc-mobile-app + dominos-app, PPApp)
       if (subProjects.length > 0) {
-        rootProject.subProjects = subProjects;
+        const rootAppName = rootProject.remoteUrl
+          ? rootProject.remoteUrl.replace(/\.git$/, '').split('/').pop() || rootProject.name
+          : rootProject.name;
+        const rootEntry: ProjectSubModule = {
+          name: rootAppName,
+          relativePath: '.',
+          repoPath: rootProject.repoPath,
+          defaultBranch: rootProject.defaultBranch,
+          remoteUrl: rootProject.remoteUrl,
+          stacks: [...rootProject.stacks],
+          ruleFiles: [...rootProject.ruleFiles],
+          skillFiles: [...rootProject.skillFiles]
+        };
+        rootProject.subProjects = [rootEntry, ...subProjects];
         for (const sub of subProjects) {
           for (const s of sub.stacks) {
             if (!rootProject.stacks.includes(s)) rootProject.stacks.push(s);

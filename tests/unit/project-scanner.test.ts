@@ -72,8 +72,8 @@ describe('Unit Test: Project Scanner & Cursor Rules/Skills Loader', () => {
     assert.ok(beta);
     assert.ok(beta.stacks.includes('Flutter/Dart'));
     assert.ok(beta.stacks.includes('Workspace'));
-    assert.equal(beta.subProjects.length, 1);
-    assert.equal(beta.subProjects[0].name, 'PPApp');
+    assert.equal(beta.subProjects.length, 2);
+    assert.deepEqual(beta.subProjects.map((s) => s.name), ['beta-mobile', 'PPApp']);
 
     const delivery = projects.find((p) => p.name === 'Delivery');
     assert.ok(delivery);
