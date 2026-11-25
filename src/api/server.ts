@@ -549,9 +549,11 @@ export class PamcServer {
             .map((h) => `[${h.sender}]: ${h.content}`)
             .join('\n');
           const conventions = loadProjectConventions(targetWorkspace);
-          const parentConventions = targetWorkspace !== project.repoPath
-            ? loadProjectConventions(project.repoPath)
-            : { promptBlock: '' };
+          const isUmbrellaParent = !fs.existsSync(path.join(project.repoPath, '.git'));
+          const parentConventions =
+            targetWorkspace !== project.repoPath && isUmbrellaParent
+              ? loadProjectConventions(project.repoPath)
+              : { promptBlock: '' };
 
           const prompt = [
             `Mission: ${m.title}`,

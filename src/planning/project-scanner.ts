@@ -7,6 +7,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { ProjectSubModule } from '../core/types.js';
 
 export interface ScannedProject {
@@ -134,17 +135,52 @@ export function discoverConventionFiles(repoPath: string): { ruleFiles: string[]
   return { ruleFiles, skillFiles };
 }
 
+function resolveAppContextFile(repoPath: string): string | null {
+  const base = path.basename(path.resolve(repoPath));
+  const map: Record<string, string> = {
+    Mobile_ACFC: 'acfc-mobile-app.md',
+    'dominos-app': 'dominos-app.md',
+    PPApp: 'popeyes-app.md'
+  };
+  const fileName = map[base];
+  if (!fileName) return null;
+
+  try {
+    let cur = path.dirname(fileURLToPath(import.meta.url));
+    while (cur !== path.dirname(cur)) {
+      if (fs.existsSync(path.join(cur, 'package.json'))) {
+        const candidate = path.join(cur, 'data', 'app-contexts', fileName);
+        return fs.existsSync(candidate) ? candidate : null;
+      }
+      cur = path.dirname(cur);
+    }
+  } catch {}
+  return null;
+}
+
 /**
  * Load project rules and skill summaries into a bounded prompt block for AI agents
  */
 export function loadProjectConventions(repoPath: string, maxChars: number = 6000): ProjectConventions {
   const { ruleFiles, skillFiles } = discoverConventionFiles(repoPath);
-  if (ruleFiles.length === 0 && skillFiles.length === 0) {
+  const appContextPath = resolveAppContextFile(repoPath);
+  if (ruleFiles.length === 0 && skillFiles.length === 0 && !appContextPath) {
     return { ruleFiles, skillFiles, promptBlock: '' };
   }
 
   const sections: string[] = [];
   let remaining = maxChars;
+
+  if (appContextPath && remaining > 200) {
+    try {
+      const ctxContent = fs.readFileSync(appContextPath, 'utf8').trim();
+      if (ctxContent) {
+        const snippet = ctxContent.length > remaining ? `${ctxContent.slice(0, remaining - 20)}\n...[truncated]` : ctxContent;
+        sections.push(`### App Context (${path.basename(appContextPath)})\n${snippet}`);
+        remaining -= snippet.length;
+      }
+    } catch {}
+  }
 
   for (const relPath of ruleFiles) {
     if (remaining <= 200) break;

@@ -91,4 +91,18 @@ describe('Unit Test: Project Scanner & Cursor Rules/Skills Loader', () => {
     assert.ok(conventions.promptBlock.includes('db-check'));
     assert.ok(conventions.promptBlock.includes('Inspect PostgreSQL tables via DBeaver'));
   });
+
+  it('loads isolated per-app context for ACFC, Dominos, and Popeyes without cross-contamination', () => {
+    const acfcCtx = loadProjectConventions('/Users/it/Documents/Mobile_ACFC');
+    assert.ok(acfcCtx.promptBlock.includes('1.0.80+462'));
+    assert.ok(acfcCtx.promptBlock.includes('Payoo'));
+
+    const dominoCtx = loadProjectConventions('/Users/it/Documents/Mobile_ACFC/dominos-app');
+    assert.ok(dominoCtx.promptBlock.includes('PolicyConsentBox'));
+    assert.ok(!dominoCtx.promptBlock.includes('Payoo'));
+
+    const popeyesCtx = loadProjectConventions('/Users/it/Documents/Mobile_ACFC/PPApp');
+    assert.ok(popeyesCtx.promptBlock.includes('/auth/deactivate'));
+    assert.ok(!popeyesCtx.promptBlock.includes('PolicyConsentBox'));
+  });
 });
