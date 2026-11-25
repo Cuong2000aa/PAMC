@@ -39,6 +39,7 @@ import { SecretManager, secretManager } from '../security/secret-manager.js';
 import { DatabasePolicyGuard } from '../security/db-policy.js';
 import { CursorConnector } from '../mcp/cursor-connector.js';
 import { scanProjectsDirectory, loadProjectConventions } from '../planning/project-scanner.js';
+import { jiraImporter } from '../planning/jira-importer.js';
 import { eventBus } from '../core/event-bus.js';
 
 export interface ServerConfig {
@@ -859,6 +860,33 @@ export class PamcServer {
         const resPr = await this.gitManager.createPullRequest(body);
         return this.sendJson(req, res, resPr.success ? 200 : 400, resPr);
       }
+      if (pathname === '/api/git/pull' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'git:commit')) return;
+        const body = await this.parseJsonBody(req);
+        const repoPath = body.repoPath || process.cwd();
+        const result = await this.gitManager.pull(repoPath, body.remote || 'origin', body.branch);
+        return this.sendJson(req, res, 200, { success: true, output: result });
+      }
+      if (pathname === '/api/git/merge' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'git:push')) return;
+        const body = await this.parseJsonBody(req);
+        const repoPath = body.repoPath || process.cwd();
+        if (!body.sourceBranch) return this.sendJson(req, res, 400, { error: 'sourceBranch is required' });
+        const result = await this.gitManager.mergeBranch(repoPath, body.sourceBranch, body.targetBranch);
+        return this.sendJson(req, res, 200, { success: true, output: result });
+      }
+      if (pathname === '/api/git/pr/merge' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'git:pr')) return;
+        const body = await this.parseJsonBody(req);
+        const resMerge = await this.gitManager.mergePullRequest({
+          repoPath: body.repoPath || process.cwd(),
+          prNumber: Number(body.prNumber),
+          provider: body.provider,
+          mergeStrategy: body.mergeStrategy,
+          token: body.token
+        });
+        return this.sendJson(req, res, resMerge.success ? 200 : 400, resMerge);
+      }
 
       // Quality Engine
       if (pathname === '/api/quality/verify' && method === 'POST') {
@@ -987,6 +1015,51 @@ export class PamcServer {
             ...authStatus
           }
         });
+      }
+
+      if (pathname === '/api/integrations/jira/import' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:create')) return;
+        const body = await this.parseJsonBody(req);
+        const issueKey = String(body.issueKey || '').trim().toUpperCase();
+        const projectId = String(body.projectId || '').trim();
+        const mode = String(body.mode || 'auto');
+        if (!issueKey) return this.sendJson(req, res, 400, { error: 'issueKey is required (e.g. NTSALES-6930)' });
+        if (!projectId) return this.sendJson(req, res, 400, { error: 'projectId is required' });
+
+        const project = this.projectRepo.findById(projectId);
+        if (!project) return this.sendJson(req, res, 404, { error: 'Project not found' });
+
+        const workspacePath = typeof body.subProjectPath === 'string' && body.subProjectPath.trim()
+          ? body.subProjectPath.trim()
+          : project.repoPath;
+
+        let issue;
+        if (mode === 'rest' || (mode === 'auto' && jiraImporter.constructor && (await import('../planning/jira-importer.js')).JiraImporter.hasDirectConfig())) {
+          issue = await jiraImporter.fetchIssueDirect(issueKey);
+        } else {
+          const cursorAdapter = this.adapterRegistry.getByProvider('cursor');
+          if (!cursorAdapter) {
+            return this.sendJson(req, res, 400, { error: 'Cursor adapter not registered and JIRA_API_TOKEN not set.' });
+          }
+          issue = await jiraImporter.fetchIssueViaCursor(issueKey, workspacePath, cursorAdapter);
+        }
+
+        const created = await this.missionEngine.createMission({
+          projectId: project.id,
+          title: `${issue.key} — ${issue.summary}`,
+          description: issue.description,
+          priority: issue.priority,
+          riskLevel: issue.riskLevel,
+          acceptanceCriteria: issue.acceptanceCriteria,
+          gitBranch: `feature/${issue.key.toLowerCase()}`
+        });
+
+        this.auditRepo.log('system', 'USER', 'JIRA_IMPORT', 'missions', created.mission.id, {
+          issueKey: issue.key,
+          source: issue.source
+        });
+
+        return this.sendJson(req, res, 201, { issue, mission: created.mission, tasks: created.tasks });
       }
 
       if (pathname === '/api/system/shutdown' && method === 'POST') {

@@ -273,13 +273,45 @@ export class GitManager {
   }
 
   /**
-   * Extract owner and repository name from Git remote origin URL
+   * Pull latest changes from remote repository
+   */
+  async pull(repoPath: string, remote: string = 'origin', branchName?: string): Promise<string> {
+    const branch = branchName || (await this.runGit(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']));
+    return this.runGit(repoPath, ['pull', remote, branch]);
+  }
+
+  /**
+   * Merge sourceBranch into targetBranch locally
+   */
+  async mergeBranch(repoPath: string, sourceBranch: string, targetBranch?: string): Promise<string> {
+    const target = targetBranch || (await this.runGit(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']));
+    const current = await this.runGit(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    if (current !== target) {
+      await this.runGit(repoPath, ['checkout', target]);
+    }
+    return this.runGit(repoPath, ['merge', '--no-ff', sourceBranch, '-m', `Merge branch '${sourceBranch}' into ${target}`]);
+  }
+
+  /**
+   * Detect Git hosting provider from remote origin URL
+   */
+  async detectProvider(repoPath: string, remote: string = 'origin'): Promise<'github' | 'gitlab' | 'bitbucket'> {
+    try {
+      const url = await this.runGit(repoPath, ['remote', 'get-url', remote]);
+      if (url.toLowerCase().includes('bitbucket')) return 'bitbucket';
+      if (url.toLowerCase().includes('gitlab')) return 'gitlab';
+    } catch {}
+    return 'github';
+  }
+
+  /**
+   * Extract owner/workspace and repository slug from Git remote origin URL
    */
   async getRemoteRepoInfo(repoPath: string, remote: string = 'origin'): Promise<{ owner: string; repo: string } | null> {
     try {
       const url = await this.runGit(repoPath, ['remote', 'get-url', remote]);
-      // Formats: https://github.com/owner/repo.git or git@github.com:owner/repo.git
-      const match = url.match(/[:/]([^/]+)\/([^/.]+)(?:\.git)?$/);
+      const cleaned = url.trim().replace(/\.git$/, '');
+      const match = cleaned.match(/[:/]([^/]+)\/([^/]+)$/);
       if (match) {
         return { owner: match[1], repo: match[2] };
       }
@@ -290,7 +322,7 @@ export class GitManager {
   }
 
   /**
-   * Automated Pull Request / Merge Request creation for GitHub / GitLab
+   * Automated Pull Request / Merge Request creation for GitHub / GitLab / Bitbucket
    * Invokes real official CLIs (gh / glab) or authenticated REST APIs.
    * Never returns hardcoded URLs.
    */
@@ -300,15 +332,17 @@ export class GitManager {
     body: string;
     head: string;
     base: string;
-    provider?: 'github' | 'gitlab';
+    provider?: 'github' | 'gitlab' | 'bitbucket';
     token?: string;
   }): Promise<PullRequestResult> {
-    const provider = params.provider || 'github';
+    const provider = params.provider || (await this.detectProvider(params.repoPath));
 
-    if (provider === 'github') {
-      return this.createGitHubPullRequest(params);
-    } else {
+    if (provider === 'bitbucket') {
+      return this.createBitbucketPullRequest(params);
+    } else if (provider === 'gitlab') {
       return this.createGitLabMergeRequest(params);
+    } else {
+      return this.createGitHubPullRequest(params);
     }
   }
 
@@ -532,5 +566,143 @@ export class GitManager {
         error: `GitLab REST API request failed: ${err.message}`
       };
     }
+  }
+
+  private getBitbucketAuthHeader(token?: string): string | null {
+    const bearer = token || process.env.BITBUCKET_TOKEN;
+    if (bearer) return `Bearer ${bearer}`;
+    const user = process.env.BITBUCKET_USERNAME;
+    const pass = process.env.BITBUCKET_APP_PASSWORD;
+    if (user && pass) {
+      return `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
+    }
+    return null;
+  }
+
+  /**
+   * Create Bitbucket Cloud Pull Request via REST API v2.0
+   */
+  private async createBitbucketPullRequest(params: {
+    repoPath: string;
+    title: string;
+    body: string;
+    head: string;
+    base: string;
+    token?: string;
+  }): Promise<PullRequestResult> {
+    const auth = this.getBitbucketAuthHeader(params.token);
+    if (!auth) {
+      return {
+        success: false,
+        error:
+          'Bitbucket PR blocked: BITBUCKET_TOKEN (or BITBUCKET_USERNAME + BITBUCKET_APP_PASSWORD) is not configured in PAMC. You can push via SSH/Git or create PR via Cursor Bitbucket MCP.'
+      };
+    }
+
+    const repoInfo = await this.getRemoteRepoInfo(params.repoPath);
+    if (!repoInfo) {
+      return {
+        success: false,
+        error: 'Bitbucket delivery failed: Cannot parse workspace/repo from remote "origin".'
+      };
+    }
+
+    const apiUrl = `https://api.bitbucket.org/2.0/repositories/${encodeURIComponent(repoInfo.owner)}/${encodeURIComponent(repoInfo.repo)}/pullrequests`;
+    try {
+      const res = await fetch(apiUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: auth
+        },
+        body: JSON.stringify({
+          title: params.title,
+          description: params.body,
+          source: { branch: { name: params.head } },
+          destination: { branch: { name: params.base } },
+          close_source_branch: false
+        })
+      });
+
+      const data = (await res.json().catch(() => ({}))) as any;
+      if (res.status === 201) {
+        return {
+          success: true,
+          prUrl: data.links?.html?.href,
+          prNumber: data.id
+        };
+      }
+
+      return {
+        success: false,
+        error: `Bitbucket API responded with ${res.status}: ${JSON.stringify(data.error || data)}`
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: `Bitbucket REST API request failed: ${err.message}`
+      };
+    }
+  }
+
+  /**
+   * Merge an open Pull Request on Bitbucket or GitHub
+   */
+  async mergePullRequest(params: {
+    repoPath: string;
+    prNumber: number;
+    provider?: 'github' | 'gitlab' | 'bitbucket';
+    mergeStrategy?: 'merge_commit' | 'squash' | 'fast_forward';
+    token?: string;
+  }): Promise<{ success: boolean; state?: string; error?: string }> {
+    const provider = params.provider || (await this.detectProvider(params.repoPath));
+
+    if (provider === 'github') {
+      const ghCli = this.getGhCliPath();
+      if (!ghCli) return { success: false, error: 'GitHub CLI (gh) not installed.' };
+      try {
+        await execFileAsync(ghCli, ['pr', 'merge', String(params.prNumber), '--merge'], {
+          cwd: params.repoPath,
+          timeout: 30_000
+        });
+        return { success: true, state: 'MERGED' };
+      } catch (err: any) {
+        return { success: false, error: (err.stderr || err.message).trim() };
+      }
+    }
+
+    if (provider === 'bitbucket') {
+      const auth = this.getBitbucketAuthHeader(params.token);
+      if (!auth) {
+        return {
+          success: false,
+          error: 'Bitbucket merge blocked: BITBUCKET_TOKEN (or BITBUCKET_USERNAME + BITBUCKET_APP_PASSWORD) is not configured.'
+        };
+      }
+      const repoInfo = await this.getRemoteRepoInfo(params.repoPath);
+      if (!repoInfo) {
+        return { success: false, error: 'Cannot parse Bitbucket workspace/repo from remote origin.' };
+      }
+      const apiUrl = `https://api.bitbucket.org/2.0/repositories/${encodeURIComponent(repoInfo.owner)}/${encodeURIComponent(repoInfo.repo)}/pullrequests/${params.prNumber}/merge`;
+      try {
+        const res = await fetch(apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: auth },
+          body: JSON.stringify({
+            type: 'pullrequest',
+            merge_strategy: params.mergeStrategy || 'merge_commit'
+          })
+        });
+        const data = (await res.json().catch(() => ({}))) as any;
+        if (res.ok) {
+          return { success: true, state: data.state || 'MERGED' };
+        }
+        return { success: false, error: `Bitbucket merge failed (${res.status}): ${JSON.stringify(data.error || data)}` };
+      } catch (err: any) {
+        return { success: false, error: `Bitbucket merge request failed: ${err.message}` };
+      }
+    }
+
+    return { success: false, error: `Remote PR/MR merge not implemented for provider "${provider}".` };
   }
 }
