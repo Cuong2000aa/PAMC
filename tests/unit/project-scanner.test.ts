@@ -30,10 +30,22 @@ describe('Unit Test: Project Scanner & Cursor Rules/Skills Loader', () => {
       '---\nname: db-check\ndescription: Inspect PostgreSQL tables via DBeaver\n---\nInstructions...'
     );
 
-    // Project 2: Flutter app
+    // Project 2: Monorepo / Workspace app (like Mobile_ACFC -> dominos-app, PPApp)
     const projB = path.join(rootDir, 'beta-mobile');
     fs.mkdirSync(projB, { recursive: true });
     fs.writeFileSync(path.join(projB, 'pubspec.yaml'), 'name: beta_mobile\n');
+    fs.writeFileSync(path.join(projB, 'beta.code-workspace'), '{"folders":[{"path":"."}]}');
+    fs.mkdirSync(path.join(projB, 'PPApp'), { recursive: true });
+    fs.writeFileSync(path.join(projB, 'PPApp', 'package.json'), '{"name":"pp-app"}');
+
+    // Project 3: Umbrella multi-repo folder (like Delivery -> Common, Logistics)
+    const delivery = path.join(rootDir, 'Delivery');
+    fs.mkdirSync(path.join(delivery, 'Common', '.git'), { recursive: true });
+    fs.writeFileSync(path.join(delivery, 'Common', '.git', 'HEAD'), 'ref: refs/heads/uat\n');
+    fs.writeFileSync(path.join(delivery, 'Common', 'Common.csproj'), '<Project/>');
+    fs.mkdirSync(path.join(delivery, 'Logistics', '.git'), { recursive: true });
+    fs.writeFileSync(path.join(delivery, 'Logistics', '.git', 'HEAD'), 'ref: refs/heads/uat\n');
+    fs.writeFileSync(path.join(delivery, 'Logistics', 'Logistics.csproj'), '<Project/>');
   });
 
   afterEach(() => {
@@ -42,9 +54,9 @@ describe('Unit Test: Project Scanner & Cursor Rules/Skills Loader', () => {
     }
   });
 
-  it('scans workspace folder and detects projects, branches, stacks, rules, and skills', () => {
+  it('scans workspace folder and detects projects, umbrella groups, sub-apps, rules, and skills', () => {
     const projects = scanProjectsDirectory(rootDir);
-    assert.equal(projects.length, 2);
+    assert.equal(projects.length, 3);
 
     const alpha = projects.find((p) => p.name === 'alpha-api');
     assert.ok(alpha);
@@ -59,6 +71,15 @@ describe('Unit Test: Project Scanner & Cursor Rules/Skills Loader', () => {
     const beta = projects.find((p) => p.name === 'beta-mobile');
     assert.ok(beta);
     assert.ok(beta.stacks.includes('Flutter/Dart'));
+    assert.ok(beta.stacks.includes('Workspace'));
+    assert.equal(beta.subProjects.length, 1);
+    assert.equal(beta.subProjects[0].name, 'PPApp');
+
+    const delivery = projects.find((p) => p.name === 'Delivery');
+    assert.ok(delivery);
+    assert.equal(delivery.isMultiRepoGroup, true);
+    assert.equal(delivery.subProjects.length, 2);
+    assert.deepEqual(delivery.subProjects.map((s) => s.name), ['Common', 'Logistics']);
   });
 
   it('loads Cursor rules and skills into bounded agent prompt context', () => {

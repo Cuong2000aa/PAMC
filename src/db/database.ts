@@ -188,5 +188,17 @@ export class SQLiteDatabase implements IDatabase {
           .run(3, '003_task_telemetry_and_cost', Date.now());
       });
     }
+
+    // 5. Check migration v4 (Project sub-modules / multi-repo workspaces)
+    const v4Row = this.prepare('SELECT version FROM schema_migrations WHERE version = 4;').get();
+    if (!v4Row) {
+      this.transaction(() => {
+        try {
+          this.db.exec("ALTER TABLE projects ADD COLUMN sub_projects TEXT NOT NULL DEFAULT '[]';");
+        } catch {}
+        this.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);')
+          .run(4, '004_project_sub_modules', Date.now());
+      });
+    }
   }
 }

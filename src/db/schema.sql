@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS projects (
     repo_path TEXT NOT NULL,
     default_branch TEXT NOT NULL DEFAULT 'main',
     quality_policy TEXT NOT NULL, -- JSON
+    sub_projects TEXT NOT NULL DEFAULT '[]', -- JSON array of sub-repos/apps
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );

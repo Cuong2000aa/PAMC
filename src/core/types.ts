@@ -168,6 +168,16 @@ export interface ProjectQualityPolicy {
   requireHumanSignoffOnHighRisk: boolean;
 }
 
+export interface ProjectSubModule {
+  name: string;
+  relativePath: string;
+  repoPath: string;
+  defaultBranch: string;
+  stacks: string[];
+  ruleFiles?: string[];
+  skillFiles?: string[];
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -176,6 +186,7 @@ export interface Project {
   repoPath: string;
   defaultBranch: string;
   qualityPolicy: ProjectQualityPolicy;
+  subProjects?: ProjectSubModule[];
   createdAt: number;
   updatedAt: number;
 }

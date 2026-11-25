@@ -7,6 +7,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { ProjectSubModule } from '../core/types.js';
 
 export interface ScannedProject {
   name: string;
@@ -15,6 +16,8 @@ export interface ScannedProject {
   defaultBranch: string;
   stacks: string[];
   hasGit: boolean;
+  isMultiRepoGroup?: boolean;
+  subProjects: ProjectSubModule[];
   ruleFiles: string[];
   skillFiles: string[];
 }
@@ -164,7 +167,69 @@ export function loadProjectConventions(repoPath: string, maxChars: number = 6000
   return { ruleFiles, skillFiles, promptBlock };
 }
 
-function detectProjectAt(dirPath: string): ScannedProject | null {
+const SKIP_SUB_SCAN_DIRS = new Set([
+  ...SKIP_DIRS,
+  'android',
+  'ios',
+  'lib',
+  'src',
+  'test',
+  'tests',
+  'docs',
+  'assets',
+  'scripts',
+  'env',
+  'modules',
+  'certificate',
+  'graphify-out',
+  'evidence',
+  'backups',
+  'data',
+  'public',
+  'resources'
+]);
+
+function detectSubProjects(parentDir: string): ProjectSubModule[] {
+  const subs: ProjectSubModule[] = [];
+  let children: fs.Dirent[];
+  try {
+    children = fs.readdirSync(parentDir, { withFileTypes: true });
+  } catch {
+    return subs;
+  }
+
+  for (const entry of children) {
+    if (!entry.isDirectory()) continue;
+    if (entry.name.startsWith('.') || SKIP_SUB_SCAN_DIRS.has(entry.name)) continue;
+    const subPath = path.join(parentDir, entry.name);
+    const detected = detectSingleProject(subPath);
+    if (detected) {
+      subs.push({
+        name: detected.name,
+        relativePath: entry.name,
+        repoPath: detected.repoPath,
+        defaultBranch: detected.defaultBranch,
+        stacks: detected.stacks,
+        ruleFiles: detected.ruleFiles,
+        skillFiles: detected.skillFiles
+      });
+    }
+  }
+  return subs.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function detectCodeWorkspaceInfo(dirPath: string): string[] {
+  try {
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    return entries
+      .filter((e) => e.isFile() && e.name.endsWith('.code-workspace'))
+      .map((e) => e.name);
+  } catch {
+    return [];
+  }
+}
+
+function detectSingleProject(dirPath: string): ScannedProject | null {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(dirPath, { withFileTypes: true });
@@ -205,50 +270,96 @@ function detectProjectAt(dirPath: string): ScannedProject | null {
     defaultBranch: hasGit ? readGitBranchFast(dirPath) : 'main',
     stacks: stacks.length > 0 ? stacks : ['Git Repository'],
     hasGit,
+    subProjects: [],
     ruleFiles,
     skillFiles
   };
 }
 
 /**
- * Scan a root folder (e.g. ~/Documents) up to maxDepth for software projects
+ * Scan a root folder (e.g. ~/Documents) and group umbrella multi-repo folders
+ * (e.g. Delivery) and workspace sub-apps (e.g. Mobile_ACFC -> dominos-app, PPApp).
  */
-export function scanProjectsDirectory(rootPath: string, maxDepth: number = 2): ScannedProject[] {
+export function scanProjectsDirectory(rootPath: string, _maxDepth: number = 2): ScannedProject[] {
   const resolvedRoot = path.resolve(rootPath);
   if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
     throw new Error(`Directory not found: ${resolvedRoot}`);
   }
 
   const results: ScannedProject[] = [];
+  let topEntries: fs.Dirent[];
+  try {
+    topEntries = fs.readdirSync(resolvedRoot, { withFileTypes: true });
+  } catch {
+    return results;
+  }
 
-  function walk(currentDir: string, depth: number): void {
-    if (depth > maxDepth) return;
+  for (const entry of topEntries) {
+    if (!entry.isDirectory()) continue;
+    if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
 
-    // Skip scanning inside root itself if root is e.g. ~/Documents, check children first unless depth > 0
-    if (depth > 0) {
-      const detected = detectProjectAt(currentDir);
-      if (detected) {
-        results.push(detected);
-        return; // Don't recurse inside an already detected project
+    const fullPath = path.join(resolvedRoot, entry.name);
+    const rootProject = detectSingleProject(fullPath);
+    const subProjects = detectSubProjects(fullPath);
+    const workspaceFiles = detectCodeWorkspaceInfo(fullPath);
+
+    if (rootProject) {
+      // Monorepo / workspace project (e.g. Mobile_ACFC with dominos-app, PPApp)
+      if (subProjects.length > 0) {
+        rootProject.subProjects = subProjects;
+        for (const sub of subProjects) {
+          for (const s of sub.stacks) {
+            if (!rootProject.stacks.includes(s)) rootProject.stacks.push(s);
+          }
+          for (const r of sub.ruleFiles || []) {
+            const rel = path.join(sub.relativePath, r);
+            if (!rootProject.ruleFiles.includes(rel)) rootProject.ruleFiles.push(rel);
+          }
+          for (const sk of sub.skillFiles || []) {
+            const rel = path.join(sub.relativePath, sk);
+            if (!rootProject.skillFiles.includes(rel)) rootProject.skillFiles.push(rel);
+          }
+        }
       }
-    }
-
-    if (depth === maxDepth) return;
-
-    let children: fs.Dirent[];
-    try {
-      children = fs.readdirSync(currentDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-
-    for (const entry of children) {
-      if (!entry.isDirectory()) continue;
-      if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
-      walk(path.join(currentDir, entry.name), depth + 1);
+      if (workspaceFiles.length > 0 && !rootProject.stacks.includes('Workspace')) {
+        rootProject.stacks.push('Workspace');
+      }
+      results.push(rootProject);
+    } else if (subProjects.length > 0) {
+      // Umbrella multi-repo folder (e.g. Delivery -> Common, Frontend, Gateway, Logistics...)
+      const { ruleFiles, skillFiles } = discoverConventionFiles(fullPath);
+      const allStacks: string[] = ['Multi-Repo'];
+      for (const sub of subProjects) {
+        for (const s of sub.stacks) {
+          if (!allStacks.includes(s)) allStacks.push(s);
+        }
+        for (const r of sub.ruleFiles || []) {
+          const rel = path.join(sub.relativePath, r);
+          if (!ruleFiles.includes(rel)) ruleFiles.push(rel);
+        }
+        for (const sk of sub.skillFiles || []) {
+          const rel = path.join(sub.relativePath, sk);
+          if (!skillFiles.includes(rel)) skillFiles.push(rel);
+        }
+      }
+      const slug = entry.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'project';
+      results.push({
+        name: entry.name,
+        slug,
+        repoPath: path.resolve(fullPath),
+        defaultBranch: subProjects[0]?.defaultBranch || 'main',
+        stacks: allStacks,
+        hasGit: subProjects.some((s) => fs.existsSync(path.join(s.repoPath, '.git'))),
+        isMultiRepoGroup: true,
+        subProjects,
+        ruleFiles,
+        skillFiles
+      });
     }
   }
 
-  walk(resolvedRoot, 0);
   return results.sort((a, b) => a.name.localeCompare(b.name));
 }

@@ -419,6 +419,7 @@ export class PamcServer {
             description: String(item.description || `Imported from ${resolvedPath}`),
             repoPath: resolvedPath,
             defaultBranch: String(item.defaultBranch || 'main'),
+            subProjects: Array.isArray(item.subProjects) ? item.subProjects : [],
             qualityPolicy: {
               requireLintPass: true,
               requireTypecheckPass: true,

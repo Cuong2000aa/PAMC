@@ -1056,6 +1056,18 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
               </div>
               <p class="text-xs text-slate-400">${p.description || 'No description provided.'}</p>
               <div class="text-[11px] font-mono text-slate-400 truncate">Repo: ${p.repoPath}</div>
+              ${(p.subProjects && p.subProjects.length > 0) ? `
+                <div class="p-2.5 rounded-lg bg-slate-950/60 border border-slate-800 space-y-1.5">
+                  <div class="text-[10px] font-mono text-slate-400 uppercase">Modules / Sub-Apps (${p.subProjects.length})</div>
+                  <div class="flex flex-wrap gap-1.5">
+                    ${p.subProjects.map(sp => `
+                      <span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-cyan-300" title="${sp.repoPath}">
+                        ${sp.relativePath || sp.name} <span class="text-slate-500">(${(sp.stacks || []).join('/')})</span>
+                      </span>
+                    `).join('')}
+                  </div>
+                </div>
+              ` : ''}
               <div class="pt-2 border-t border-slate-800 flex items-center justify-between text-xs">
                 <span class="text-emerald-400 text-[10px] font-mono"><i class="fa-solid fa-shield"></i> Strict Quality Policy Active</span>
                 <button onclick="navigate('task-board')" class="text-brand-400 hover:underline">View Board &rarr;</button>
@@ -2232,6 +2244,16 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
                   ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-mono">${p.ruleFiles.length} rules, ${p.skillFiles.length} skills</span>`
                   : ''}
               </div>
+              ${(p.subProjects && p.subProjects.length > 0) ? `
+                <div class="mt-2 pl-2.5 border-l-2 border-cyan-500/40 space-y-1">
+                  ${p.subProjects.map(sp => `
+                    <div class="text-[10px] font-mono text-slate-300 flex items-center justify-between gap-2">
+                      <span class="text-cyan-300 truncate">&bull; ${sp.relativePath} <span class="text-slate-500">(${sp.stacks.join(', ')})</span></span>
+                      <span class="text-slate-500 shrink-0">${sp.defaultBranch}</span>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
             </div>
           </label>
         `).join('');

@@ -36,8 +36,8 @@ export class ProjectRepository {
     };
 
     this.db.prepare(`
-      INSERT INTO projects (id, name, slug, description, repo_path, default_branch, quality_policy, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+      INSERT INTO projects (id, name, slug, description, repo_path, default_branch, quality_policy, sub_projects, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
     `).run(
       fullProject.id,
       fullProject.name,
@@ -46,6 +46,7 @@ export class ProjectRepository {
       fullProject.repoPath,
       fullProject.defaultBranch,
       JSON.stringify(fullProject.qualityPolicy),
+      JSON.stringify(fullProject.subProjects || []),
       fullProject.createdAt,
       fullProject.updatedAt
     );
@@ -77,6 +78,7 @@ export class ProjectRepository {
       repoPath: String(row.repo_path),
       defaultBranch: String(row.default_branch),
       qualityPolicy: JSON.parse(String(row.quality_policy || '{}')),
+      subProjects: JSON.parse(String(row.sub_projects || '[]')),
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at)
     };
