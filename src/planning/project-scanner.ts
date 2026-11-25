@@ -158,10 +158,67 @@ function resolveAppContextFile(repoPath: string): string | null {
   return null;
 }
 
+/** Filename / keyword patterns that mark a hard (must-keep) engineering rule */
+const HARD_RULE_NAME_RE =
+  /mandatory|workflow|security|alice|acfc-workspace|local-e2e|no-cursor|crash-safe|graphify|always.?apply|STRICT|BẮT BUỘC/i;
+
+export interface RankedRuleFile {
+  relPath: string;
+  content: string;
+  score: number;
+  hard: boolean;
+}
+
 /**
- * Load project rules and skill summaries into a bounded prompt block for AI agents
+ * Score a rule file so mandatory / alwaysApply rules outrank soft docs when budget is tight.
  */
-export function loadProjectConventions(repoPath: string, maxChars: number = 6000): ProjectConventions {
+export function scoreRuleContent(relPath: string, content: string): number {
+  let score = 0;
+  const head = content.slice(0, 2500);
+  if (HARD_RULE_NAME_RE.test(relPath)) score += 100;
+  if (/alwaysApply:\s*true/i.test(head)) score += 80;
+  if (/MANDATORY|BẮT BUỘC|STRICT RESTRICTIONS|CRITICAL/i.test(head)) score += 45;
+  if (relPath === 'AGENTS.md' || relPath === 'CLAUDE.md' || relPath === '.cursorrules') score += 35;
+  if (/\.mdc$/i.test(relPath)) score += 10;
+  // Prefer shorter hard policies over huge narrative dumps when scores tie later
+  if (content.length < 4000) score += 5;
+  return score;
+}
+
+export function rankRuleFiles(repoPath: string, ruleFiles: string[]): RankedRuleFile[] {
+  const ranked: RankedRuleFile[] = [];
+  for (const relPath of ruleFiles) {
+    try {
+      const content = fs.readFileSync(path.join(repoPath, relPath), 'utf8').trim();
+      if (!content) continue;
+      const score = scoreRuleContent(relPath, content);
+      ranked.push({
+        relPath,
+        content,
+        score,
+        hard: score >= 80 || HARD_RULE_NAME_RE.test(relPath) || /alwaysApply:\s*true/i.test(content.slice(0, 2500))
+      });
+    } catch {}
+  }
+  ranked.sort((a, b) => b.score - a.score || a.relPath.localeCompare(b.relPath));
+  return ranked;
+}
+
+function pushSnippet(sections: string[], title: string, body: string, remaining: number): number {
+  if (remaining <= 120 || !body) return remaining;
+  const header = `${title}\n`;
+  const budget = remaining - header.length - 20;
+  if (budget <= 40) return remaining;
+  const snippet = body.length > budget ? `${body.slice(0, budget)}\n...[truncated]` : body;
+  sections.push(`${header}${snippet}`);
+  return remaining - header.length - snippet.length;
+}
+
+/**
+ * Load project rules and skill summaries into a bounded prompt block for AI agents.
+ * Hard / mandatory rules consume budget first; soft rules fill the remainder.
+ */
+export function loadProjectConventions(repoPath: string, maxChars: number = 12000): ProjectConventions {
   const { ruleFiles, skillFiles } = discoverConventionFiles(repoPath);
   const appContextPath = resolveAppContextFile(repoPath);
   if (ruleFiles.length === 0 && skillFiles.length === 0 && !appContextPath) {
@@ -170,27 +227,48 @@ export function loadProjectConventions(repoPath: string, maxChars: number = 6000
 
   const sections: string[] = [];
   let remaining = maxChars;
+  const hardCap = Math.floor(maxChars * 0.75);
+  let hardUsed = 0;
 
-  if (appContextPath && remaining > 200) {
+  // App context is treated as hard guidance for known product workspaces
+  if (appContextPath) {
     try {
       const ctxContent = fs.readFileSync(appContextPath, 'utf8').trim();
       if (ctxContent) {
-        const snippet = ctxContent.length > remaining ? `${ctxContent.slice(0, remaining - 20)}\n...[truncated]` : ctxContent;
-        sections.push(`### App Context (${path.basename(appContextPath)})\n${snippet}`);
-        remaining -= snippet.length;
+        const before = remaining;
+        const hardLeft = Math.max(0, hardCap - hardUsed);
+        remaining = pushSnippet(
+          sections,
+          `### App Context (${path.basename(appContextPath)}) [HARD]`,
+          ctxContent,
+          Math.min(remaining, hardLeft || remaining)
+        );
+        hardUsed += before - remaining;
       }
     } catch {}
   }
 
-  for (const relPath of ruleFiles) {
+  const ranked = rankRuleFiles(repoPath, ruleFiles);
+  const hardRules = ranked.filter((r) => r.hard);
+  const softRules = ranked.filter((r) => !r.hard);
+
+  for (const rule of hardRules) {
+    if (remaining <= 150) break;
+    const hardLeft = Math.max(0, hardCap - hardUsed);
+    if (hardLeft <= 150) break;
+    const before = remaining;
+    remaining = pushSnippet(
+      sections,
+      `### HARD Rule: ${rule.relPath}`,
+      rule.content,
+      Math.min(remaining, hardLeft)
+    );
+    hardUsed += before - remaining;
+  }
+
+  for (const rule of softRules) {
     if (remaining <= 200) break;
-    try {
-      const content = fs.readFileSync(path.join(repoPath, relPath), 'utf8').trim();
-      if (!content) continue;
-      const snippet = content.length > remaining ? `${content.slice(0, remaining - 20)}\n...[truncated]` : content;
-      sections.push(`### Rule: ${relPath}\n${snippet}`);
-      remaining -= snippet.length;
-    } catch {}
+    remaining = pushSnippet(sections, `### Rule: ${rule.relPath}`, rule.content, remaining);
   }
 
   if (skillFiles.length > 0 && remaining > 200) {
@@ -206,13 +284,18 @@ export function loadProjectConventions(repoPath: string, maxChars: number = 6000
       } catch {}
     }
     if (skillSummaries.length > 0) {
-      sections.push(`### Available Project Skills\n${skillSummaries.join('\n')}`);
+      remaining = pushSnippet(sections, '### Available Project Skills', skillSummaries.join('\n'), remaining);
     }
   }
 
+  const omittedHard = hardRules.length > 0 && !sections.some((s) => s.includes('HARD Rule:'));
+  const footerNote = omittedHard
+    ? '\n\n_Note: Hard rules were discovered but could not fit in the prompt budget — open project `.cursor/rules` before coding._'
+    : '';
+
   const promptBlock =
     sections.length > 0
-      ? `\n\n---\n## Project Rules & Skills (Must Follow)\n${sections.join('\n\n')}\n---\n`
+      ? `\n\n---\n## Project Rules & Skills (Must Follow — HARD rules take priority)\n${sections.join('\n\n')}${footerNote}\n---\n`
       : '';
 
   return { ruleFiles, skillFiles, promptBlock };

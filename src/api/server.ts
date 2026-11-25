@@ -22,8 +22,15 @@ import {
   AuditRepository,
   MissionRepository,
   UserRepository,
-  ChatRepository
+  ChatRepository,
+  MissionDirectiveRepository
 } from '../db/repositories.js';
+import { BrainService } from '../brain/brain-service.js';
+import {
+  getProjectMemory,
+  refreshMemoryFreshness
+} from '../memory/project-memory.js';
+import { summarizeBrainForUi } from '../brain/anti-brain.js';
 import { TaskDispatcher } from '../controlplane/dispatcher.js';
 import { TaskLifecycleManager } from '../controlplane/task-lifecycle.js';
 import { WorkflowEngine } from '../workflow/engine.js';
@@ -66,6 +73,8 @@ export class PamcServer {
   public missionRepo: MissionRepository;
   public userRepo: UserRepository;
   public chatRepo: ChatRepository;
+  public directiveRepo: MissionDirectiveRepository;
+  public brainService: BrainService;
 
   // Services
   public dispatcher: TaskDispatcher;
@@ -92,6 +101,8 @@ export class PamcServer {
     this.missionRepo = new MissionRepository(db);
     this.userRepo = new UserRepository(db as any);
     this.chatRepo = new ChatRepository(db);
+    this.directiveRepo = new MissionDirectiveRepository(db);
+    this.brainService = new BrainService(this.directiveRepo, this.missionRepo);
 
     // Wire user store into session manager
     sessionManager.setUserStore(this.userRepo);
@@ -110,7 +121,8 @@ export class PamcServer {
       this.missionRepo,
       this.taskRepo,
       this.projectRepo,
-      this.auditRepo
+      this.auditRepo,
+      this.brainService
     );
     this.missionRunner = new MissionRunner(
       this.missionRepo,
@@ -126,7 +138,8 @@ export class PamcServer {
       this.qualityEngine,
       this.reviewEngine,
       this.adapterRegistry,
-      this.gitManager
+      this.gitManager,
+      this.brainService
     );
 
     // Create HTTP Server
@@ -440,6 +453,103 @@ export class PamcServer {
         }
         return this.sendJson(req, res, 201, { imported, skipped });
       }
+      // Department role packs (BA / Dev / QC / Tech Lead)
+      if (pathname === '/api/role-packs' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'project:read')) return;
+        const { listRolePackSummaries, loadRolePacks } = await import('../roles/role-packs.js');
+        loadRolePacks(true);
+        return this.sendJson(req, res, 200, {
+          packs: listRolePackSummaries(),
+          staffing:
+            'Anti ≈ BA + Tech Lead; Cursor ≈ Dev + QC; shared Project Memory keeps continuity.'
+        });
+      }
+
+      // Project Memory — Cursor warms source understanding into PAMC for Anti/others
+      if (pathname.match(/^\/api\/projects\/[^/]+\/memory$/) && method === 'GET') {
+        if (!this.checkPermission(req, res, 'project:read')) return;
+        const id = pathname.split('/')[3];
+        const p = this.projectRepo.findById(id);
+        if (!p) return this.sendJson(req, res, 404, { error: 'Project not found' });
+        const {
+          getProjectMemory,
+          refreshMemoryFreshness,
+          formatProjectMemoryForPrompt,
+          isMemoryReadyForPlanning
+        } = await import('../memory/project-memory.js');
+        const memory = refreshMemoryFreshness(getProjectMemory(p), p.repoPath);
+        return this.sendJson(req, res, 200, {
+          projectId: p.id,
+          ready: isMemoryReadyForPlanning(memory),
+          memory,
+          promptPreview: formatProjectMemoryForPrompt(memory).slice(0, 2000)
+        });
+      }
+      if (pathname.match(/^\/api\/projects\/[^/]+\/memory\/warm$/) && method === 'POST') {
+        if (!this.checkPermission(req, res, 'task:create')) return;
+        const id = pathname.split('/')[3];
+        const p = this.projectRepo.findById(id);
+        if (!p) return this.sendJson(req, res, 404, { error: 'Project not found' });
+        const body = await this.parseJsonBody(req).catch(() => ({}));
+        const {
+          getProjectMemory,
+          harvestProjectMemoryBaseline,
+          applyCursorMemoryWarm
+        } = await import('../memory/project-memory.js');
+        let memory = await harvestProjectMemoryBaseline(
+          typeof body.repoPath === 'string' && body.repoPath.trim() ? body.repoPath.trim() : p.repoPath
+        );
+        // Preserve prior Cursor deep notes when re-warming baseline
+        const prior = getProjectMemory(p);
+        if (prior.architectureNotes || prior.gotchas?.length || prior.status === 'WARMED') {
+          memory = applyCursorMemoryWarm(
+            { ...memory, architectureNotes: '', gotchas: [], doNotTouch: [], glossary: [] },
+            {
+              architectureNotes: prior.architectureNotes,
+              gotchas: prior.gotchas,
+              doNotTouch: prior.doNotTouch,
+              glossary: prior.glossary,
+              moduleMap: prior.moduleMap,
+              keyFiles: prior.keyFiles,
+              summary: prior.summary,
+              merge: false,
+              updatedBy: prior.updatedBy === 'cursor' ? 'cursor' : 'pamc_harvest',
+              warmAgentId: prior.warmAgentId || undefined
+            },
+            memory.repoPath
+          );
+          if (prior.architectureNotes) memory.status = 'WARMED';
+        }
+        this.projectRepo.updateProjectMemory(p.id, memory);
+        this.auditRepo.log('system', 'SYSTEM', 'PROJECT_MEMORY_WARM', 'projects', p.id, {
+          status: memory.status,
+          version: memory.version
+        });
+        return this.sendJson(req, res, 200, { projectId: p.id, memory });
+      }
+      if (pathname.match(/^\/api\/projects\/[^/]+\/memory$/) && method === 'PUT') {
+        if (!this.checkPermission(req, res, 'task:create')) return;
+        const id = pathname.split('/')[3];
+        const p = this.projectRepo.findById(id);
+        if (!p) return this.sendJson(req, res, 404, { error: 'Project not found' });
+        const body = await this.parseJsonBody(req);
+        const { getProjectMemory, applyCursorMemoryWarm, harvestProjectMemoryBaseline } = await import(
+          '../memory/project-memory.js'
+        );
+        let current = getProjectMemory(p);
+        if (current.status === 'EMPTY' || current.version === 0) {
+          current = await harvestProjectMemoryBaseline(p.repoPath);
+        }
+        const memory = applyCursorMemoryWarm(current, body, p.repoPath);
+        this.projectRepo.updateProjectMemory(p.id, memory);
+        this.auditRepo.log('cursor', 'AGENT', 'PROJECT_MEMORY_PUT', 'projects', p.id, {
+          status: memory.status,
+          version: memory.version,
+          updatedBy: memory.updatedBy
+        });
+        return this.sendJson(req, res, 200, { projectId: p.id, memory });
+      }
+
       if (pathname.startsWith('/api/projects/') && method === 'GET') {
         if (!this.checkPermission(req, res, 'project:read')) return;
         const id = pathname.replace('/api/projects/', '');
@@ -614,13 +724,70 @@ export class PamcServer {
         eventBus.publish('mission.chat' as any, { missionId, agentMessage });
         return this.sendJson(req, res, 200, { userMessage, agentMessage });
       }
+      // Anti Brain — status / issue order
+      if (pathname.match(/^\/api\/missions\/[^/]+\/brain$/) && method === 'GET') {
+        if (!this.checkPermission(req, res, 'mission:read')) return;
+        const missionId = pathname.split('/')[3];
+        const m = this.missionRepo.findById(missionId);
+        if (!m) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const project = this.projectRepo.findById(m.projectId);
+        const memory = project
+          ? refreshMemoryFreshness(getProjectMemory(project), project.repoPath)
+          : null;
+        const tasks = this.taskRepo.listByMission(missionId);
+        const status = this.brainService.getStatus({ mission: m, tasks, memory });
+        return this.sendJson(req, res, 200, {
+          ...status,
+          summary: summarizeBrainForUi(status),
+          promptPreview: this.brainService.formatPrompt({ mission: m, tasks, memory }).slice(0, 2000)
+        });
+      }
+      if (pathname.match(/^\/api\/missions\/[^/]+\/brain\/order$/) && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:write')) return;
+        const missionId = pathname.split('/')[3];
+        const m = this.missionRepo.findById(missionId);
+        if (!m) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const body = await this.parseJsonBody(req);
+        try {
+          const directive = this.brainService.recordAntiOrder({
+            missionId,
+            order: String(body.order || ''),
+            rationale: String(body.rationale || ''),
+            targetTaskId: body.targetTaskId ? String(body.targetTaskId) : null,
+            createdBy: String(body.createdBy || 'antigravity'),
+            payload: typeof body.payload === 'object' && body.payload ? body.payload : {}
+          });
+          this.auditRepo.log('system', 'AGENT', 'BRAIN_ORDER', 'missions', missionId, {
+            order: directive.order,
+            source: directive.source,
+            rationale: directive.rationale
+          });
+          return this.sendJson(req, res, 201, { directive });
+        } catch (err: any) {
+          return this.sendJson(req, res, 400, { error: err.message || 'Invalid brain order' });
+        }
+      }
+
       if (pathname.startsWith('/api/missions/') && method === 'GET') {
         if (!this.checkPermission(req, res, 'mission:read')) return;
         const missionId = pathname.replace('/api/missions/', '');
+        // Avoid swallowing /brain routes (already handled above)
+        if (missionId.includes('/')) {
+          return this.sendJson(req, res, 404, { error: `API endpoint not found: GET ${pathname}` });
+        }
         const m = this.missionRepo.findById(missionId);
         if (!m) return this.sendJson(req, res, 404, { error: 'Mission not found' });
         const tasks = this.taskRepo.listByMission(missionId);
-        return this.sendJson(req, res, 200, { mission: m, tasks });
+        const project = this.projectRepo.findById(m.projectId);
+        const memory = project
+          ? refreshMemoryFreshness(getProjectMemory(project), project.repoPath)
+          : null;
+        const brain = this.brainService.getStatus({ mission: m, tasks, memory });
+        return this.sendJson(req, res, 200, {
+          mission: m,
+          tasks,
+          brain: { summary: summarizeBrainForUi(brain), active: brain.active, memoryStatus: brain.memoryStatus }
+        });
       }
 
       // Independent Review (Section 10.3, 10.4)

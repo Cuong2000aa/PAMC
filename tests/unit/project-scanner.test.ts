@@ -92,6 +92,31 @@ describe('Unit Test: Project Scanner & Cursor Rules/Skills Loader', () => {
     assert.ok(conventions.promptBlock.includes('Inspect PostgreSQL tables via DBeaver'));
   });
 
+  it('prioritizes HARD/mandatory rules over soft docs when prompt budget is tight', () => {
+    const proj = path.join(rootDir, 'hard-rules-app');
+    fs.mkdirSync(path.join(proj, '.cursor', 'rules'), { recursive: true });
+    fs.writeFileSync(path.join(proj, 'package.json'), '{"name":"hard-rules-app"}');
+    fs.writeFileSync(
+      path.join(proj, '.cursor', 'rules', 'mandatory-development-workflow.mdc'),
+      '---\nalwaysApply: true\n---\nMANDATORY: never code before plan approval. ' + 'HARD'.repeat(200)
+    );
+    fs.writeFileSync(
+      path.join(proj, '.cursor', 'rules', 'style-guide-long.md'),
+      'Soft style notes. ' + 'PADDING'.repeat(4000)
+    );
+
+    const conventions = loadProjectConventions(proj, 2500);
+    assert.ok(conventions.promptBlock.includes('HARD Rule:'), 'hard rules must be labeled');
+    assert.ok(
+      conventions.promptBlock.includes('mandatory-development-workflow.mdc'),
+      'mandatory workflow must survive tight budget'
+    );
+    assert.ok(
+      conventions.promptBlock.includes('never code before plan approval'),
+      'mandatory body must be present'
+    );
+  });
+
   it('loads isolated per-app context for ACFC, Dominos, and Popeyes without cross-contamination', () => {
     const acfcCtx = loadProjectConventions('/Users/it/Documents/Mobile_ACFC');
     assert.ok(acfcCtx.promptBlock.includes('1.0.80+462'));

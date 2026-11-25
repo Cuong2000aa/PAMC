@@ -46,6 +46,39 @@ export type MissionStatus =
   | 'FAILED'
   | 'CANCELLED';
 
+/** How a mission is staffed across the IT-department bot fleet */
+export type MissionExecutionMode = 'STANDARD' | 'SOLO_ANTIGRAVITY';
+
+/** Complexity routing used by the technical planner */
+export type MissionComplexity = 'SIMPLE' | 'STANDARD';
+
+/**
+ * Shared handoff pack for Anti / Cursor / Claude — avoids re-reading full
+ * source and project rules on every phase.
+ */
+export interface MissionBrief {
+  version: number;
+  updatedAt: number;
+  updatedByAgentId?: string | null;
+  repoPath: string;
+  stack: string[];
+  filesAllowlist: string[];
+  rulesFingerprint: string;
+  rulesDigest: string;
+  architectureNotes: string;
+  decisions: string[];
+  openQuestions: string[];
+  touchedFiles: string[];
+  acStatus: Array<{ criterion: string; status: 'PENDING' | 'MET' | 'UNKNOWN' }>;
+  lastHandoffSummary: string;
+  complexity: MissionComplexity;
+  executionMode: MissionExecutionMode;
+  /** Snapshot of Project Memory at plan time — keeps Anti/Cursor aligned */
+  projectMemoryVersion?: number;
+  projectMemoryHash?: string;
+  projectMemoryDigest?: string;
+}
+
 export interface Mission {
   id: string;
   projectId: string;
@@ -189,6 +222,8 @@ export interface Project {
   defaultBranch: string;
   qualityPolicy: ProjectQualityPolicy;
   subProjects?: ProjectSubModule[];
+  /** Cursor-warmed shared source understanding (see src/memory/project-memory.ts) */
+  projectMemory?: import('../memory/project-memory.js').ProjectMemory | null;
   createdAt: number;
   updatedAt: number;
 }

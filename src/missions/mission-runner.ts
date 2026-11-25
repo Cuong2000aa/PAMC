@@ -28,8 +28,32 @@ import { QualityVerificationEngine, type VerificationReport } from '../quality/v
 import { ReviewEngine, type ReviewAssessment } from '../review/review-engine.js';
 import { AdapterRegistry } from '../adapters/registry.js';
 import { GitManager } from '../git/git-manager.js';
-import { loadProjectConventions } from '../planning/project-scanner.js';
+import { isRoleCompatible as isDepartmentRoleCompatible } from '../controlplane/role-matrix.js';
+import {
+  appendHandoff,
+  buildInitialBrief,
+  formatBriefForPrompt,
+  readMissionBrief,
+  resolveConventionsForTask,
+  writeMissionBrief
+} from './mission-brief.js';
+import {
+  formatProjectMemoryForPrompt,
+  getProjectMemory,
+  memoryContentHash,
+  refreshMemoryFreshness
+} from '../memory/project-memory.js';
+import {
+  formatRolePacksForPrompt,
+  resolveRolePackIdsForTask
+} from '../roles/role-packs.js';
 import { eventBus } from '../core/event-bus.js';
+import type { BrainService } from '../brain/brain-service.js';
+import {
+  formatAntiBrainPrompt,
+  isTaskAllowedByDirective,
+  preferredProviderForDirective
+} from '../brain/anti-brain.js';
 
 export interface MissionRunOptions {
   maxConcurrency?: number;
@@ -83,7 +107,8 @@ export class MissionRunner {
     private qualityEngine: QualityVerificationEngine,
     private reviewEngine: ReviewEngine,
     private adapterRegistry: AdapterRegistry,
-    private gitManager: GitManager = new GitManager()
+    private gitManager: GitManager = new GitManager(),
+    private brainService?: BrainService
   ) {}
 
   /**
@@ -114,6 +139,25 @@ export class MissionRunner {
 
     this.activeRuns.set(missionId, true);
     const completedTasks: TaskExecutionSummary[] = [];
+    let lastFailedTaskId: string | null = null;
+
+    // Attach Anti brain + seed directive before DAG loop
+    if (this.brainService) {
+      this.brainService.attachBrain(mission);
+      const mem = refreshMemoryFreshness(getProjectMemory(project), project.repoPath);
+      const directive = this.brainService.ensureActiveDirective({
+        mission,
+        tasks: this.taskRepo.listByMission(missionId),
+        memory: mem,
+        requireHumanOnHighRisk: options.requireHumanSignoffOnHighRisk !== false
+      });
+      this.auditRepo.log('system', 'SYSTEM', 'BRAIN_DIRECTIVE', 'missions', missionId, {
+        order: directive.order,
+        executor: directive.executor,
+        source: directive.source,
+        rationale: directive.rationale
+      });
+    }
 
     this.auditRepo.log(
       'system',
@@ -121,7 +165,7 @@ export class MissionRunner {
       'START_MISSION_EXECUTION',
       'missions',
       missionId,
-      { options }
+      { options, brainProvider: 'antigravity' }
     );
 
     eventBus.publish('mission.execution_started' as any, {
@@ -213,12 +257,79 @@ export class MissionRunner {
           break;
         }
 
-        // 3. Process the next ready task
-        const task = readyTasks[0];
-        const taskResult = await this.executeSingleTask(task, project, options);
+        // 3. Consult Anti Brain directive before dispatch
+        let runOptions = { ...options };
+        if (this.brainService) {
+          const mem = refreshMemoryFreshness(getProjectMemory(project), project.repoPath);
+          const directive = this.brainService.ensureActiveDirective({
+            mission: currentMission,
+            tasks: allTasks,
+            memory: mem,
+            lastFailedTaskId,
+            requireHumanOnHighRisk: options.requireHumanSignoffOnHighRisk !== false
+          });
+
+          if (directive.order === 'ESCALATE_HUMAN') {
+            return {
+              missionId,
+              status: 'WAITING_APPROVAL',
+              completedTasks,
+              pausedTaskId: directive.targetTaskId || readyTasks[0]?.id,
+              message: `Anti Brain escalated to human: ${directive.rationale}`
+            };
+          }
+          if (directive.order === 'COMPLETE') {
+            return await this.finalizeDelivery(mission, project, completedTasks, options);
+          }
+
+          const preferred = preferredProviderForDirective(directive);
+          if (preferred) {
+            const preferredAgent = this.agentRepo
+              .list()
+              .find((a) => a.provider === preferred && a.status !== 'OFFLINE' && a.status !== 'ERROR');
+            if (preferredAgent) {
+              runOptions = { ...runOptions, preferredAgentId: preferredAgent.id };
+            }
+          }
+        }
+
+        // 4. Process the next ready task allowed by brain
+        let task = readyTasks[0];
+        if (this.brainService) {
+          const active = this.brainService.getStatus({
+            mission: currentMission,
+            tasks: allTasks,
+            memory: refreshMemoryFreshness(getProjectMemory(project), project.repoPath)
+          }).active;
+          const allowed = readyTasks.find((t) => isTaskAllowedByDirective(t, active));
+          if (!allowed) {
+            // Brain order does not match READY set yet — refresh and wait briefly
+            this.brainService.refreshAfterTask({
+              mission: currentMission,
+              tasks: allTasks,
+              memory: refreshMemoryFreshness(getProjectMemory(project), project.repoPath),
+              lastFailedTaskId,
+              requireHumanOnHighRisk: options.requireHumanSignoffOnHighRisk !== false
+            });
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            continue;
+          }
+          task = allowed;
+        }
+
+        const taskResult = await this.executeSingleTask(task, project, runOptions);
 
         if (taskResult.status === 'DONE' || taskResult.status === 'VERIFIED') {
           completedTasks.push(taskResult);
+          lastFailedTaskId = null;
+          if (this.brainService) {
+            this.brainService.refreshAfterTask({
+              mission: this.missionRepo.findById(missionId)!,
+              tasks: this.taskRepo.listByMission(missionId),
+              memory: refreshMemoryFreshness(getProjectMemory(project), project.repoPath),
+              requireHumanOnHighRisk: options.requireHumanSignoffOnHighRisk !== false
+            });
+          }
         } else if (taskResult.status === 'WAITING_FOR_HUMAN') {
           return {
             missionId,
@@ -228,7 +339,23 @@ export class MissionRunner {
             message: `Task "${task.title}" requires human signoff. Execution paused.`
           };
         } else {
-          // Task failed
+          lastFailedTaskId = task.id;
+          if (this.brainService) {
+            const rework = this.brainService.refreshAfterTask({
+              mission: this.missionRepo.findById(missionId)!,
+              tasks: this.taskRepo.listByMission(missionId),
+              memory: refreshMemoryFreshness(getProjectMemory(project), project.repoPath),
+              lastFailedTaskId,
+              requireHumanOnHighRisk: options.requireHumanSignoffOnHighRisk !== false
+            });
+            if (rework.order === 'REWORK') {
+              // Stay in loop: policy will prefer Cursor rework; mark task READY again if FAILED
+              if (taskResult.status === 'FAILED') {
+                this.taskRepo.updateStatus(task.id, 'READY');
+                continue;
+              }
+            }
+          }
           return {
             missionId,
             status: 'FAILED',
@@ -259,10 +386,15 @@ export class MissionRunner {
     options: MissionRunOptions
   ): Promise<TaskExecutionSummary> {
     const startTime = Date.now();
-    const repoPath = project.repoPath;
+    const mission = task.missionId ? this.missionRepo.findById(task.missionId) : undefined;
+    const repoPath =
+      task.workspacePath ||
+      (typeof mission?.context?.targetRepoPath === 'string' ? mission.context.targetRepoPath : '') ||
+      project.repoPath;
     let agent: Agent | null = null;
     let preSnapshot: WorkspaceSnapshot | null = null;
     let filesModified: string[] = [];
+    let briefPromptLen = 0;
     const filesToLock = task.filesAffected && task.filesAffected.length > 0
       ? task.filesAffected
       : ['src']; // Default lock boundary
@@ -296,30 +428,117 @@ export class MissionRunner {
       });
       this.taskRepo.update(task.id, { startedAt: startTime });
 
-      // 6. Execute task on agent adapter
+      // 6. Execute task on agent adapter — Mission Brief continuity (no full rule reload)
       const adapter = this.adapterRegistry.getByProvider(agent.provider);
       if (!adapter) {
         throw new Error(`Adapter for provider "${agent.provider}" is not registered`);
       }
 
-      const conventions = loadProjectConventions(repoPath);
-      if (conventions.ruleFiles.length > 0 || conventions.skillFiles.length > 0) {
-        this.taskRepo.appendLog(task.id, {
-          timestamp: Date.now(),
-          source: 'SYSTEM',
-          level: 'INFO',
-          message: `Loaded ${conventions.ruleFiles.length} rule(s) and ${conventions.skillFiles.length} skill(s) from ${repoPath}`
+      let brief =
+        (mission && readMissionBrief(mission)) ||
+        buildInitialBrief({
+          mission: mission || ({
+            id: task.missionId || task.id,
+            projectId: project.id,
+            title: task.title,
+            description: task.description || '',
+            status: 'RUNNING',
+            priority: task.priority,
+            riskLevel: task.riskLevel,
+            acceptanceCriteria: task.acceptanceCriteria || [],
+            plannedTaskIds: [],
+            context: {},
+            createdAt: Date.now(),
+            updatedAt: Date.now()
+          } as Mission),
+          project,
+          repoPath,
+          stack: []
+        });
+
+      const resolved = resolveConventionsForTask({
+        brief,
+        repoPath
+      });
+      brief = resolved.brief;
+
+      // Keep Project Memory (Cursor understanding) fresh across phases
+      const liveProject = this.projectRepo.findById(project.id) || project;
+      let memory = refreshMemoryFreshness(getProjectMemory(liveProject), repoPath);
+      const memHash = memoryContentHash(memory);
+      if (
+        memory.status !== 'EMPTY' &&
+        (brief.projectMemoryVersion !== memory.version || brief.projectMemoryHash !== memHash)
+      ) {
+        brief = {
+          ...brief,
+          projectMemoryVersion: memory.version,
+          projectMemoryHash: memHash,
+          projectMemoryDigest: formatProjectMemoryForPrompt(memory),
+          rulesDigest: memory.rulesDigest || brief.rulesDigest,
+          updatedAt: Date.now()
+        };
+        if (memory.architectureNotes && !brief.architectureNotes) {
+          brief.architectureNotes = memory.architectureNotes.slice(0, 4000);
+        }
+      }
+
+      if (mission) {
+        writeMissionBrief(mission, brief);
+        this.missionRepo.update(mission);
+      }
+
+      this.taskRepo.appendLog(task.id, {
+        timestamp: Date.now(),
+        source: 'SYSTEM',
+        level: 'INFO',
+        message:
+          `ProjectMemory=${memory.status}/v${memory.version}; ` +
+          (resolved.reloaded
+            ? `Brief rules reloaded (fp → ${brief.rulesFingerprint})`
+            : `Brief reuse (fp ${brief.rulesFingerprint})`)
+      });
+
+      const briefBlock = formatBriefForPrompt(brief);
+      const rolePackIds = resolveRolePackIdsForTask(task);
+      const rolePackBlock = formatRolePacksForPrompt(rolePackIds);
+      let brainBlock = '';
+      if (this.brainService && mission && agent.provider === 'antigravity') {
+        const memForBrain = refreshMemoryFreshness(getProjectMemory(project), repoPath);
+        brainBlock = this.brainService.formatPrompt({
+          mission,
+          tasks: this.taskRepo.listByMission(mission.id),
+          memory: memForBrain
+        });
+      } else if (mission && agent.provider === 'antigravity') {
+        brainBlock = formatAntiBrainPrompt({
+          mission,
+          memory: refreshMemoryFreshness(getProjectMemory(project), repoPath),
+          active: null,
+          recent: [],
+          tasks: this.taskRepo.listByMission(mission.id)
         });
       }
+      briefPromptLen = briefBlock.length + rolePackBlock.length + brainBlock.length;
+
+      this.taskRepo.appendLog(task.id, {
+        timestamp: Date.now(),
+        source: 'SYSTEM',
+        level: 'INFO',
+        message: `Role packs active: ${rolePackIds.join(', ')}${brainBlock ? '; Anti Brain prompt attached' : ''}`
+      });
 
       const session = await adapter.createSession(agent.id, repoPath);
 
       const handle = await adapter.sendTask(session.sessionId, {
         taskId: task.id,
         title: task.title,
-        prompt: `${task.description}${conventions.promptBlock}`,
+        prompt: `${brainBlock}${task.description}\n${rolePackBlock}\n${briefBlock}`,
         workspacePath: repoPath,
-        filesAllowed: task.filesAffected
+        filesAllowed:
+          brief.filesAllowlist.length > 0
+            ? Array.from(new Set([...task.filesAffected, ...brief.filesAllowlist]))
+            : task.filesAffected
       });
 
       // Await task execution completion or check status
@@ -389,17 +608,35 @@ export class MissionRunner {
       });
 
       // Estimate token/cost telemetry if adapter did not supply explicit billing
-      const promptChars = (`${task.description}${conventions.promptBlock}`).length;
+      const promptChars = (task.description || '').length + briefPromptLen;
       const estimatedTokens = Math.max(250, Math.round(promptChars / 3.5) + 450);
       const estimatedCostUsd = Number(((estimatedTokens / 1_000_000) * 3.0).toFixed(5));
 
+      const persistBriefHandoff = (resolutionSummary: string, qualityPassed: boolean) => {
+        if (!mission || !agent) return;
+        const current = this.missionRepo.findById(mission.id) || mission;
+        let nextBrief = readMissionBrief(current) || brief;
+        nextBrief = appendHandoff(nextBrief, {
+          agentId: agent.id,
+          task,
+          filesModified,
+          resolutionSummary,
+          qualityPassed
+        });
+        writeMissionBrief(current, nextBrief);
+        this.missionRepo.update(current);
+      };
+
       // 11. Handle Review Verdict
       if (reviewAssessment.verdict === 'WAITING_FOR_HUMAN') {
+        const pauseSummary = `Review paused: ${reviewAssessment.reasons.join('; ')}`;
         this.lifecycle.transitionTask(task.id, 'WAITING_FOR_HUMAN', project, {
           actorId: 'system',
           actorType: 'SYSTEM',
-          resolutionSummary: `Review paused: ${reviewAssessment.reasons.join('; ')}`
+          resolutionSummary: pauseSummary
         });
+
+        persistBriefHandoff(pauseSummary, true);
 
         // Release workspace locks while waiting for human
         this.workspaceManager.releaseAllForTask(task.id);
@@ -427,11 +664,14 @@ export class MissionRunner {
         actorType: 'SYSTEM'
       });
 
+      const doneSummary = 'Task executed, quality verified, and code review approved.';
       this.lifecycle.transitionTask(task.id, 'DONE', project, {
         actorId: 'system',
         actorType: 'SYSTEM',
-        resolutionSummary: 'Task executed, quality verified, and code review approved.'
+        resolutionSummary: doneSummary
       });
+
+      persistBriefHandoff(doneSummary, true);
 
       this.taskRepo.update(task.id, {
         completedAt: Date.now(),
@@ -645,20 +885,7 @@ export class MissionRunner {
   }
 
   private isRoleCompatible(agentRole: string, requiredRole: string): boolean {
-    if (agentRole === requiredRole) return true;
-    if (
-      agentRole === 'SOFTWARE_ENGINEER' &&
-      ['SOFTWARE_ENGINEER', 'FRONTEND_DEV', 'BACKEND_DEV', 'MOBILE_DEV', 'DATABASE_ENG'].includes(requiredRole)
-    ) {
-      return true;
-    }
-    if (agentRole === 'QA_ENG' && ['QA_ENG', 'CODE_REVIEWER', 'SECURITY_REVIEWER'].includes(requiredRole)) {
-      return true;
-    }
-    if (agentRole === 'ARCHITECT' && ['ARCHITECT', 'PLANNER', 'TECH_LEAD'].includes(requiredRole)) {
-      return true;
-    }
-    return false;
+    return isDepartmentRoleCompatible(agentRole, requiredRole);
   }
 
   /**

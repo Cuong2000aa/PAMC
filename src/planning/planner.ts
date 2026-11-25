@@ -13,6 +13,8 @@ import type {
   TaskPriority,
   TaskRiskLevel
 } from '../core/types.js';
+import { detectMissionComplexity } from '../missions/mission-brief.js';
+import { formatRolePacksForPrompt } from '../roles/role-packs.js';
 
 export interface RepositoryProfile {
   repoPath: string;
@@ -113,6 +115,23 @@ export class TechnicalPlanner {
         profile.languages.push('SYSTEMS');
         profile.manifests.push('Cargo.toml');
       }
+
+      // 5. Flutter / Dart detection
+      const pubspecPath = path.join(repoPath, 'pubspec.yaml');
+      if (fs.existsSync(pubspecPath)) {
+        profile.manifests.push('pubspec.yaml');
+        profile.languages.push('FLUTTER');
+        profile.frameworks.push('Flutter');
+        try {
+          const pubspec = fs.readFileSync(pubspecPath, 'utf-8');
+          if (/^\s*flutter\s*:/m.test(pubspec) || pubspec.includes('sdk: flutter')) {
+            if (!profile.frameworks.includes('Flutter')) profile.frameworks.push('Flutter');
+          }
+          profile.testCommand = profile.testCommand || 'flutter test';
+          profile.lintCommand = profile.lintCommand || 'dart analyze';
+          profile.buildCommand = profile.buildCommand || 'flutter build ios --no-codesign';
+        } catch {}
+      }
     } catch (err) {
       console.error(`[Planner] Error profiling repository at ${repoPath}:`, err);
     }
@@ -122,6 +141,48 @@ export class TechnicalPlanner {
     }
 
     return profile;
+  }
+
+  /**
+   * Pick primary specialization from repo profile + mission text (Flutter before generic SYSTEMS).
+   */
+  resolvePrimarySpecialization(repoProfile: RepositoryProfile, mission: Mission): TechnicalSpecialization {
+    const text = `${mission.title} ${mission.description}`.toLowerCase();
+    if (repoProfile.languages.includes('FLUTTER') || /\b(flutter|dart|ios simulator|android)\b/.test(text)) {
+      return 'FLUTTER';
+    }
+    if (repoProfile.languages.includes('REACT') || repoProfile.languages.includes('NEXTJS')) {
+      return repoProfile.languages.includes('NEXTJS') ? 'NEXTJS' : 'REACT';
+    }
+    if (repoProfile.languages.includes('TYPESCRIPT')) return 'TYPESCRIPT';
+    if (repoProfile.languages.includes('NODEJS')) return 'NODEJS';
+    if (repoProfile.languages.includes('DOTNET') || text.includes('.net')) return 'DOTNET';
+    return repoProfile.languages[0] || 'SYSTEMS';
+  }
+
+  /**
+   * Map stack → implementation role for IT-department staffing.
+   */
+  resolveImplementationRole(repoProfile: RepositoryProfile, mission: Mission): FunctionalRole {
+    const primary = this.resolvePrimarySpecialization(repoProfile, mission);
+    if (primary === 'FLUTTER') return 'MOBILE_DEV';
+    if (primary === 'REACT' || primary === 'NEXTJS') return 'FRONTEND_DEV';
+    const text = `${mission.title} ${mission.description}`.toLowerCase();
+    if (/\b(ui|frontend|react|next\.?js|figma)\b/.test(text)) return 'FRONTEND_DEV';
+    if (/\b(mobile|flutter|ios|android)\b/.test(text)) return 'MOBILE_DEV';
+    return 'BACKEND_DEV';
+  }
+
+  resolveImplementationFiles(repoProfile: RepositoryProfile, implRole: FunctionalRole): string[] {
+    if (implRole === 'MOBILE_DEV' || repoProfile.languages.includes('FLUTTER')) {
+      return ['lib/', 'test/', 'integration_test/'];
+    }
+    if (implRole === 'FRONTEND_DEV') {
+      return ['src/', 'app/', 'components/', 'pages/'];
+    }
+    if (repoProfile.topLevelDirectories.includes('src')) return ['src/', 'lib/'];
+    if (repoProfile.topLevelDirectories.includes('lib')) return ['lib/'];
+    return ['src/', 'lib/'];
   }
 
   /**
@@ -147,27 +208,65 @@ export class TechnicalPlanner {
     repoProfile: RepositoryProfile;
   }): PlannedTaskDefinition[] {
     const { mission, repoProfile } = params;
-    const primarySpec = repoProfile.languages.includes('TYPESCRIPT')
-      ? 'TYPESCRIPT'
-      : repoProfile.languages[0] || 'SYSTEMS';
+    const primarySpec = this.resolvePrimarySpecialization(repoProfile, mission);
+    const implRole = this.resolveImplementationRole(repoProfile, mission);
+    const implFiles = this.resolveImplementationFiles(repoProfile, implRole);
     const dbSpec = this.detectDatabaseSpecialization(mission);
+    const isFlutter = primarySpec === 'FLUTTER' || repoProfile.languages.includes('FLUTTER');
+    const complexity = detectMissionComplexity(mission);
+
+    // SIMPLE: Antigravity Architecture bay executes end-to-end (no Cursor handoff)
+    if (complexity === 'SIMPLE') {
+      return [
+        {
+          title: `[Solo Anti] ${mission.title}`,
+          description:
+            `SIMPLE mission — Antigravity completes this end-to-end (plan + implement + verify).\n` +
+            `Persona: BA + Dev + QC + Tech Lead (solo).\n` +
+            `Stack: ${repoProfile.languages.join(', ') || 'unknown'}.\n` +
+            `Use Project Memory + Mission Brief; keep scope small.\n` +
+            `Requirements: ${mission.description}\n` +
+            `Acceptance:\n${mission.acceptanceCriteria.map((c) => `- ${c}`).join('\n') || '- Complete the small change cleanly'}\n` +
+            formatRolePacksForPrompt(['ba', 'dev', 'qc', 'techlead'], 3500),
+          requiredRole: 'ARCHITECT',
+          requiredSpecialization: primarySpec,
+          priority: mission.priority,
+          riskLevel: mission.riskLevel === 'CRITICAL' ? 'HIGH' : mission.riskLevel,
+          acceptanceCriteria:
+            mission.acceptanceCriteria.length > 0
+              ? mission.acceptanceCriteria
+              : ['Complete the small change', 'No unrelated file churn'],
+          filesAffected: implFiles.length > 0 ? implFiles : isFlutter ? ['lib/'] : ['src/', 'docs/'],
+          scopePolicy: 'STRICT_ALLOWLIST',
+          dependencyIndices: []
+        }
+      ];
+    }
 
     const tasks: PlannedTaskDefinition[] = [];
 
-    // Phase 1: Architecture & Technical Specification
+    // Phase 1: BA + Tech Lead framing → Antigravity
     tasks.push({
       title: `[Phase 1 Architecture] Design specification for ${mission.title}`,
-      description: `Analyze requirements, identify architectural impacts, and draft technical plan for: ${mission.description}`,
+      description:
+        `Persona: BA (+ Tech Lead framing). Read Project Memory first.\n` +
+        `Analyze requirements against HARD rules, identify architectural impacts, ` +
+        `and draft an implementation plan for: ${mission.description}\n` +
+        `Stack: ${repoProfile.languages.join(', ') || 'unknown'} | Frameworks: ${repoProfile.frameworks.join(', ') || 'n/a'}.\n` +
+        `Write architecture notes into the Mission Brief for Cursor (Dev) handoff. ` +
+        `Stop after the plan — do not implement until Phase 2.\n` +
+        formatRolePacksForPrompt(['ba', 'techlead'], 2800),
       requiredRole: 'ARCHITECT',
       requiredSpecialization: primarySpec,
       priority: mission.priority,
       riskLevel: mission.riskLevel === 'CRITICAL' ? 'HIGH' : mission.riskLevel,
       acceptanceCriteria: [
-        'Document module boundaries and API contracts',
+        'Document module boundaries and API/UI contracts',
         'Identify all files affected by proposed changes',
-        'Verify zero regressions against project quality policies'
+        'Call out HARD project rules that constrain this mission',
+        'Verify plan does not invent APIs/schema outside known source'
       ],
-      filesAffected: ['docs/architecture/'],
+      filesAffected: isFlutter ? ['docs/', 'lib/'] : ['docs/architecture/', 'docs/'],
       scopePolicy: 'STRICT_ALLOWLIST',
       dependencyIndices: []
     });
@@ -192,28 +291,38 @@ export class TechnicalPlanner {
       implDependencies = [1];
     }
 
-    // Phase 2: Implementation Task(s)
+    // Phase 2: Dev → Cursor
     const implIdx = tasks.length;
     tasks.push({
       title: `[Phase 2 Implementation] ${mission.title}`,
-      description: `Implement verified changes satisfying acceptance criteria:\n${mission.acceptanceCriteria.map((c) => `- ${c}`).join('\n')}`,
-      requiredRole: 'BACKEND_DEV',
+      description:
+        `Persona: Dev (${implRole}) on stack ${primarySpec}.\n` +
+        `Follow Project Memory + Phase 1 plan. Reuse existing architecture — do not invent APIs.\n` +
+        `Acceptance criteria:\n${mission.acceptanceCriteria.map((c) => `- ${c}`).join('\n') || '- Implement core functionality'}\n` +
+        formatRolePacksForPrompt(['dev'], 2500),
+      requiredRole: implRole,
       requiredSpecialization: primarySpec,
       priority: mission.priority,
       riskLevel: mission.riskLevel,
       acceptanceCriteria: mission.acceptanceCriteria.length > 0
         ? mission.acceptanceCriteria
         : ['Implement core functionality', 'Pass lint and compilation checks'],
-      filesAffected: ['src/', 'lib/'],
+      filesAffected: implFiles,
       scopePolicy: 'STRICT_ALLOWLIST',
       dependencyIndices: implDependencies
     });
 
-    // Phase 3: Independent QA & Test Verification
+    // Phase 3: QA → Cursor engineering bay (no dedicated QA bot in 2-seat fleet)
     const qaIdx = tasks.length;
+    const qaFiles = isFlutter ? ['test/', 'integration_test/', 'lib/'] : ['tests/', 'test/', 'src/'];
     tasks.push({
       title: `[Phase 3 Verification] Independent test suite and quality gates for ${mission.title}`,
-      description: 'Implement automated test cases, execute deterministic unit/integration suites, and verify secret scan passes.',
+      description:
+        `Persona: QC.\n` +
+        `Add/adjust automated tests and run deterministic quality gates` +
+        `${repoProfile.testCommand ? ` (prefer: ${repoProfile.testCommand})` : ''}. ` +
+        `UNKNOWN must never be treated as PASS.\n` +
+        formatRolePacksForPrompt(['qc'], 2500),
       requiredRole: 'QA_ENG',
       requiredSpecialization: primarySpec,
       priority: mission.priority,
@@ -223,15 +332,19 @@ export class TechnicalPlanner {
         'Zero merge conflicts or secret tokens in git diff',
         'Test evidence artifacts generated in evidence directory'
       ],
-      filesAffected: ['tests/', 'test/'],
+      filesAffected: qaFiles,
       scopePolicy: 'STRICT_ALLOWLIST',
       dependencyIndices: [implIdx]
     });
 
-    // Phase 4: Delivery, Review & Git Signoff
+    // Phase 4: Tech Lead → Antigravity
     tasks.push({
       title: `[Phase 4 Delivery] Code review, commit, and Pull Request creation for ${mission.title}`,
-      description: 'Review complete git diff, verify quality gate certificates, and prepare verified delivery PR.',
+      description:
+        `Persona: Tech Lead.\n` +
+        `Review complete git diff against Project Memory, HARD rules and Phase 1 plan; verify QC evidence; ` +
+        `prepare verified delivery PR. High-risk changes require human sign-off.\n` +
+        formatRolePacksForPrompt(['techlead'], 2500),
       requiredRole: 'TECH_LEAD',
       requiredSpecialization: primarySpec,
       priority: mission.priority,

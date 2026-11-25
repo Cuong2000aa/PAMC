@@ -88,9 +88,10 @@ describe('Unit Test: TechnicalPlanner Stack Profiling & DAG Generation', () => {
     assert.deepEqual(plannedTasks[0].dependencyIndices, [], 'Phase 1 has no dependencies');
     assert.equal(plannedTasks[0].scopePolicy, 'STRICT_ALLOWLIST');
 
-    // Phase 2: Implementation (depends on Phase 1)
+    // Phase 2: Implementation (React stack → FRONTEND_DEV, depends on Phase 1)
     assert.ok(plannedTasks[1].title.includes('Phase 2 Implementation'));
-    assert.equal(plannedTasks[1].requiredRole, 'BACKEND_DEV');
+    assert.equal(plannedTasks[1].requiredRole, 'FRONTEND_DEV');
+    assert.equal(plannedTasks[1].requiredSpecialization, 'REACT');
     assert.deepEqual(plannedTasks[1].dependencyIndices, [0], 'Phase 2 depends on Phase 1');
 
     // Phase 3: Verification (depends on Phase 2)
@@ -136,5 +137,75 @@ describe('Unit Test: TechnicalPlanner Stack Profiling & DAG Generation', () => {
     assert.equal(plannedTasks[1].requiredSpecialization, 'POSTGRESQL');
     assert.deepEqual(plannedTasks[1].dependencyIndices, [0]);
     assert.deepEqual(plannedTasks[2].dependencyIndices, [1], 'Implementation depends on DB inspection');
+  });
+
+  test('decomposeMission SIMPLE yields single Solo Anti task', async () => {
+    const profile = await planner.analyzeRepository(testRepoDir);
+    const simpleMission: Mission = {
+      id: 'mission-simple',
+      projectId: 'proj-123',
+      title: 'Fix typo in docs',
+      description: 'docs only typo',
+      status: 'DRAFT',
+      priority: 'LOW',
+      riskLevel: 'LOW',
+      acceptanceCriteria: ['Typo fixed'],
+      plannedTaskIds: [],
+      gitBranch: 'chore/typo',
+      deliveryUrl: null,
+      prNumber: null,
+      context: { executionMode: 'SOLO_ANTIGRAVITY' },
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+    const planned = planner.decomposeMission({ mission: simpleMission, repoProfile: profile });
+    assert.equal(planned.length, 1);
+    assert.ok(planned[0].title.includes('Solo Anti'));
+    assert.equal(planned[0].requiredRole, 'ARCHITECT');
+  });
+
+  test('analyzeRepository + decomposeMission map Flutter stack to MOBILE_DEV / FLUTTER', async () => {
+    const flutterRepo = path.resolve('data', 'test-unit-planner-flutter');
+    if (fs.existsSync(flutterRepo)) fs.rmSync(flutterRepo, { recursive: true, force: true });
+    fs.mkdirSync(path.join(flutterRepo, 'lib'), { recursive: true });
+    fs.writeFileSync(
+      path.join(flutterRepo, 'pubspec.yaml'),
+      'name: demo_app\nenvironment:\n  sdk: ">=3.0.0 <4.0.0"\nflutter:\n  uses-material-design: true\n'
+    );
+
+    try {
+      const profile = await planner.analyzeRepository(flutterRepo);
+      assert.ok(profile.languages.includes('FLUTTER'));
+      assert.ok(profile.manifests.includes('pubspec.yaml'));
+
+      const mission: Mission = {
+        id: 'mission-flutter',
+        projectId: 'proj-flutter',
+        title: 'Địa chỉ 2 cấp',
+        description: 'Implement 2-level address on Flutter mobile app',
+        status: 'DRAFT',
+        priority: 'HIGH',
+        riskLevel: 'MEDIUM',
+        acceptanceCriteria: ['Pass flutter analyze'],
+        plannedTaskIds: [],
+        gitBranch: 'feature/address',
+        deliveryUrl: null,
+        prNumber: null,
+        context: {},
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      };
+
+      const planned = planner.decomposeMission({ mission, repoProfile: profile });
+      assert.equal(planned[0].requiredRole, 'ARCHITECT');
+      assert.equal(planned[0].requiredSpecialization, 'FLUTTER');
+      assert.equal(planned[1].requiredRole, 'MOBILE_DEV');
+      assert.equal(planned[1].requiredSpecialization, 'FLUTTER');
+      assert.ok(planned[1].filesAffected.some((f) => f.startsWith('lib/')));
+      assert.equal(planned[2].requiredRole, 'QA_ENG');
+      assert.equal(planned[3].requiredRole, 'TECH_LEAD');
+    } finally {
+      fs.rmSync(flutterRepo, { recursive: true, force: true });
+    }
   });
 });

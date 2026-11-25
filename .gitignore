@@ -1,7 +1,12 @@
 node_modules/
 dist/
-data/
+data/*
+!data/role-packs/
+!data/role-packs/**
 backups/
 evidence/
 *.log
 .DS_Store
+*.db
+*.db-shm
+*.db-wal

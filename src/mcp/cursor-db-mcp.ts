@@ -13,8 +13,16 @@ import {
   ProjectRepository,
   TaskRepository,
   AgentRepository,
-  AuditRepository
+  AuditRepository,
+  MissionRepository,
+  MissionDirectiveRepository
 } from '../db/repositories.js';
+import { BrainService } from '../brain/brain-service.js';
+import {
+  getProjectMemory,
+  refreshMemoryFreshness
+} from '../memory/project-memory.js';
+import { summarizeBrainForUi } from '../brain/anti-brain.js';
 import { DatabasePolicyGuard } from '../security/db-policy.js';
 import { secretManager } from '../security/secret-manager.js';
 import type { Role } from '../security/auth.js';
@@ -35,6 +43,8 @@ export class CursorDbMcpServer {
   private projectRepo: ProjectRepository;
   private agentRepo: AgentRepository;
   private auditRepo: AuditRepository;
+  private missionRepo: MissionRepository;
+  private brainService: BrainService;
   private policyGuard: DatabasePolicyGuard;
   private role: Role = 'operator';
   private environment: 'development' | 'production' = 'development';
@@ -76,6 +86,8 @@ export class CursorDbMcpServer {
     this.taskRepo = new TaskRepository(this.db);
     this.projectRepo = new ProjectRepository(this.db);
     this.agentRepo = new AgentRepository(this.db);
+    this.missionRepo = new MissionRepository(this.db);
+    this.brainService = new BrainService(new MissionDirectiveRepository(this.db), this.missionRepo);
     this.policyGuard = new DatabasePolicyGuard(this.auditRepo);
   }
 
@@ -171,6 +183,131 @@ export class CursorDbMcpServer {
               description: 'Maximum number of audit entries to return (default: 10).'
             }
           }
+        }
+      },
+      {
+        name: 'pamc_project_memory_get',
+        description:
+          'Read Project Memory from PAMC (shared source understanding). Antigravity plans from this; Cursor should read before updating.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            projectId: { type: 'string', description: 'PAMC project UUID' },
+            repoPath: { type: 'string', description: 'Absolute repo path (alternative to projectId)' }
+          }
+        }
+      },
+      {
+        name: 'pamc_project_memory_warm',
+        description:
+          'Run PAMC baseline harvest (stack/modules/HARD rules) into Project Memory. Prefer this before first put.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            projectId: { type: 'string' },
+            repoPath: { type: 'string' }
+          }
+        }
+      },
+      {
+        name: 'pamc_project_memory_put',
+        description:
+          'Cursor writes deep source understanding into PAMC Project Memory (architecture notes, modules, gotchas, do-not-touch). Antigravity will read this for planning — do not skip.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            projectId: { type: 'string' },
+            repoPath: { type: 'string' },
+            architectureNotes: {
+              type: 'string',
+              description: 'Deep architecture / how-the-codebase-works notes for other bots'
+            },
+            summary: { type: 'string' },
+            gotchas: { type: 'array', items: { type: 'string' } },
+            doNotTouch: { type: 'array', items: { type: 'string' } },
+            moduleMap: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  path: { type: 'string' },
+                  role: { type: 'string' },
+                  notes: { type: 'string' }
+                }
+              }
+            },
+            keyFiles: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  path: { type: 'string' },
+                  why: { type: 'string' }
+                }
+              }
+            },
+            glossary: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  term: { type: 'string' },
+                  meaning: { type: 'string' }
+                }
+              }
+            },
+            merge: {
+              type: 'boolean',
+              description: 'Merge with existing memory (default true)'
+            }
+          }
+        }
+      },
+      {
+        name: 'pamc_role_packs_list',
+        description:
+          'List PAMC department role packs (BA, Dev, QC, Tech Lead) injected into mission phases.',
+        inputSchema: { type: 'object', properties: {} }
+      },
+      {
+        name: 'pamc_brain_status',
+        description:
+          'Observe Anti Brain (Chief of Staff) status for a mission: active directive, memory warmth, suggested next order.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            missionId: { type: 'string' }
+          },
+          required: ['missionId']
+        }
+      },
+      {
+        name: 'pamc_brain_order',
+        description:
+          'Antigravity (brain) issues a directive: WARM_MEMORY | PLAN | IMPLEMENT | VERIFY | REWORK | REVIEW_DELIVER | ESCALATE_HUMAN | COMPLETE. Cursor executes WARM/IMPLEMENT/VERIFY/REWORK.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            missionId: { type: 'string' },
+            order: {
+              type: 'string',
+              description: 'WARM_MEMORY | PLAN | IMPLEMENT | VERIFY | REWORK | REVIEW_DELIVER | ESCALATE_HUMAN | COMPLETE'
+            },
+            rationale: { type: 'string' },
+            targetTaskId: { type: 'string' },
+            createdBy: { type: 'string', description: 'Default antigravity' }
+          },
+          required: ['missionId', 'order', 'rationale']
+        }
+      },
+      {
+        name: 'pamc_brain_observe',
+        description:
+          'Full brain observation pack for Anti: status + Chief of Staff prompt preview.',
+        inputSchema: {
+          type: 'object',
+          properties: { missionId: { type: 'string' } },
+          required: ['missionId']
         }
       }
     ];
@@ -384,6 +521,154 @@ export class CursorDbMcpServer {
       case 'pamc_audit_log': {
         const limit = typeof args.limit === 'number' ? Math.min(args.limit, 100) : 10;
         return this.auditRepo.list(limit);
+      }
+
+      case 'pamc_brain_status':
+      case 'pamc_brain_observe':
+      case 'pamc_brain_order': {
+        const missionId = String(args.missionId || '').trim();
+        if (!missionId) throw new Error('missionId is required');
+        const mission = this.missionRepo.findById(missionId);
+        if (!mission) throw new Error(`Mission ${missionId} not found`);
+        const project = this.projectRepo.findById(mission.projectId);
+        const memory = project
+          ? refreshMemoryFreshness(getProjectMemory(project), project.repoPath)
+          : null;
+        const tasks = this.taskRepo.list({ projectId: mission.projectId }).filter(
+          (t) => t.missionId === missionId
+        );
+        // Prefer mission-scoped list if available
+        const missionTasks =
+          typeof (this.taskRepo as any).listByMission === 'function'
+            ? this.taskRepo.listByMission(missionId)
+            : tasks;
+
+        if (name === 'pamc_brain_order') {
+          const directive = this.brainService.recordAntiOrder({
+            missionId,
+            order: String(args.order || ''),
+            rationale: String(args.rationale || ''),
+            targetTaskId: args.targetTaskId ? String(args.targetTaskId) : null,
+            createdBy: args.createdBy ? String(args.createdBy) : 'antigravity'
+          });
+          this.auditRepo.log('mcp', 'AGENT', 'BRAIN_ORDER', 'missions', missionId, {
+            order: directive.order,
+            rationale: directive.rationale
+          });
+          return { ok: true, directive };
+        }
+
+        const status = this.brainService.getStatus({
+          mission,
+          tasks: missionTasks,
+          memory
+        });
+        if (name === 'pamc_brain_status') {
+          return { ...status, summary: summarizeBrainForUi(status) };
+        }
+        return {
+          ...status,
+          summary: summarizeBrainForUi(status),
+          prompt: this.brainService.formatPrompt({ mission, tasks: missionTasks, memory })
+        };
+      }
+
+      case 'pamc_role_packs_list': {
+        const { listRolePackSummaries, loadRolePacks } = await import('../roles/role-packs.js');
+        loadRolePacks(true);
+        return {
+          packs: listRolePackSummaries(),
+          staffing:
+            'Brain = Antigravity (Chief of Staff); Cursor = Dev + QC + warm Memory; PAMC = bus'
+        };
+      }
+
+      case 'pamc_project_memory_get':
+      case 'pamc_project_memory_warm':
+      case 'pamc_project_memory_put': {
+        const {
+          getProjectMemory,
+          harvestProjectMemoryBaseline,
+          applyCursorMemoryWarm,
+          refreshMemoryFreshness,
+          formatProjectMemoryForPrompt,
+          isMemoryReadyForPlanning
+        } = await import('../memory/project-memory.js');
+
+        const projectId = args.projectId ? String(args.projectId).trim() : '';
+        const repoPathArg = args.repoPath ? String(args.repoPath).trim() : '';
+        let project = projectId ? this.projectRepo.findById(projectId) : undefined;
+        if (!project && repoPathArg) {
+          project = this.projectRepo.findByRepoPath(repoPathArg);
+        }
+        if (!project) {
+          throw new Error('Project not found — pass projectId or repoPath for an imported PAMC project');
+        }
+        const repoPath = repoPathArg || project.repoPath;
+
+        if (name === 'pamc_project_memory_get') {
+          const memory = refreshMemoryFreshness(getProjectMemory(project), repoPath);
+          return {
+            projectId: project.id,
+            ready: isMemoryReadyForPlanning(memory),
+            memory,
+            promptPreview: formatProjectMemoryForPrompt(memory).slice(0, 2500)
+          };
+        }
+
+        if (name === 'pamc_project_memory_warm') {
+          let memory = await harvestProjectMemoryBaseline(repoPath);
+          const prior = getProjectMemory(project);
+          if (prior.architectureNotes) {
+            memory = applyCursorMemoryWarm(memory, {
+              architectureNotes: prior.architectureNotes,
+              gotchas: prior.gotchas,
+              doNotTouch: prior.doNotTouch,
+              glossary: prior.glossary,
+              moduleMap: prior.moduleMap,
+              keyFiles: prior.keyFiles,
+              summary: prior.summary,
+              merge: false,
+              updatedBy: 'cursor'
+            }, repoPath);
+            memory.status = 'WARMED';
+          }
+          this.projectRepo.updateProjectMemory(project.id, memory);
+          this.auditRepo.log('cursor', 'AGENT', 'PROJECT_MEMORY_WARM', 'projects', project.id, {
+            version: memory.version,
+            status: memory.status
+          });
+          return { success: true, projectId: project.id, memory };
+        }
+
+        // pamc_project_memory_put
+        let current = getProjectMemory(project);
+        if (current.status === 'EMPTY' || current.version === 0) {
+          current = await harvestProjectMemoryBaseline(repoPath);
+        }
+        const memory = applyCursorMemoryWarm(current, {
+          architectureNotes: args.architectureNotes,
+          summary: args.summary,
+          gotchas: args.gotchas,
+          doNotTouch: args.doNotTouch,
+          moduleMap: args.moduleMap,
+          keyFiles: args.keyFiles,
+          glossary: args.glossary,
+          merge: args.merge !== false,
+          updatedBy: 'cursor',
+          warmAgentId: 'agent-cursor'
+        }, repoPath);
+        this.projectRepo.updateProjectMemory(project.id, memory);
+        this.auditRepo.log('cursor', 'AGENT', 'PROJECT_MEMORY_PUT', 'projects', project.id, {
+          version: memory.version,
+          status: memory.status
+        });
+        return {
+          success: true,
+          projectId: project.id,
+          memory,
+          message: 'Project Memory updated. Antigravity will read this for planning.'
+        };
       }
 
       default:

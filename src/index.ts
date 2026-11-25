@@ -62,54 +62,94 @@ export async function bootstrapServer(customDbPath?: string, customPort?: number
     });
   }
 
-  // 5. Seed default standard agents if empty
-  const existingAgents = server.agentRepo.list();
-  if (existingAgents.length === 0) {
-    const defaultAgents: Array<Omit<Agent, 'createdAt' | 'updatedAt'>> = [
-      {
-        id: 'agent-antigravity',
-        name: 'Antigravity Autonomous ACP Agent',
-        provider: 'antigravity',
-        runtime: 'acp',
-        ideAssociation: 'antigravity',
-        role: 'ARCHITECT',
-        specializations: ['NODEJS', 'TYPESCRIPT', 'SYSTEMS'],
-        capabilities: ['ACP_PROTOCOL', 'SESSION_CONTROL', 'WORKSPACE_ACCESS', 'TOOL_CALLS'],
-        status: 'IDLE',
-        permissionPolicy: 'READ_WRITE_ALLOWED',
-        lastHeartbeat: Date.now()
-      },
-      {
-        id: 'agent-cursor',
-        name: 'Cursor Native MCP & DBeaver Agent',
-        provider: 'cursor',
-        runtime: 'mcp',
-        ideAssociation: 'cursor',
-        role: 'SOFTWARE_ENGINEER',
-        specializations: ['REACT', 'TYPESCRIPT', 'NODEJS', 'FLUTTER', 'SQL', 'POSTGRESQL', 'ORACLE', 'MONGODB', 'REDIS'],
-        capabilities: ['MCP_SERVER', 'WORKSPACE_ACCESS', 'TOOL_CALLS', 'DBEAVER_DB_ACCESS', 'DATABASE_INSPECTION', 'SQL_QUERY'],
-        status: 'IDLE',
-        permissionPolicy: 'READ_WRITE_ALLOWED',
-        lastHeartbeat: Date.now()
-      },
-      {
-        id: 'agent-claude',
-        name: 'Claude Code CLI Agent',
-        provider: 'claude_code',
-        runtime: 'cli',
-        ideAssociation: 'claude',
-        role: 'QA_ENG',
-        specializations: ['NODEJS', 'PYTHON', 'SYSTEMS'],
-        capabilities: ['CLI_PROCESS', 'TERMINAL_STREAM', 'EXECUTE_COMMAND'],
-        status: 'IDLE',
-        permissionPolicy: 'READ_WRITE_ALLOWED',
-        lastHeartbeat: Date.now()
+  // 5. Upsert IT Department fleet (Antigravity = Architecture bay, Cursor = Engineering bay)
+  // Claude seat stays OFFLINE until installed — 2-bot staffing model.
+  {
+    const now = Date.now();
+    const preserveBusy = (id: string, fallback: Agent['status']): { status: Agent['status']; currentTaskId?: string | null } => {
+      const existing = server.agentRepo.findById(id);
+      if (existing?.status === 'BUSY') {
+        return { status: 'BUSY', currentTaskId: existing.currentTaskId };
       }
-    ];
+      return { status: fallback, currentTaskId: null };
+    };
 
-    for (const ag of defaultAgents) {
-      server.agentRepo.register(ag);
-    }
+    const antiBusy = preserveBusy('agent-antigravity', 'IDLE');
+    server.agentRepo.register({
+      id: 'agent-antigravity',
+      name: 'Antigravity — Não PAMC (Chief of Staff)',
+      provider: 'antigravity',
+      runtime: 'acp',
+      ideAssociation: 'antigravity',
+      role: 'ARCHITECT',
+      specializations: ['NODEJS', 'TYPESCRIPT', 'FLUTTER', 'REACT', 'SYSTEMS', 'DOTNET'],
+      capabilities: [
+        'ACP_PROTOCOL',
+        'SESSION_CONTROL',
+        'WORKSPACE_ACCESS',
+        'TOOL_CALLS',
+        'TECH_LEAD',
+        'CODE_REVIEW',
+        'BRAIN_CHIEF_OF_STAFF'
+      ],
+      status: antiBusy.status,
+      permissionPolicy: 'READ_WRITE_ALLOWED',
+      lastHeartbeat: now,
+      currentTaskId: antiBusy.currentTaskId
+    });
+
+    const cursorBusy = preserveBusy('agent-cursor', 'IDLE');
+    server.agentRepo.register({
+      id: 'agent-cursor',
+      name: 'Cursor — Ban Kỹ thuật & QA / DB',
+      provider: 'cursor',
+      runtime: 'mcp',
+      ideAssociation: 'cursor',
+      role: 'SOFTWARE_ENGINEER',
+      specializations: [
+        'REACT',
+        'NEXTJS',
+        'TYPESCRIPT',
+        'NODEJS',
+        'FLUTTER',
+        'SQL',
+        'POSTGRESQL',
+        'ORACLE',
+        'MONGODB',
+        'REDIS',
+        'DOTNET'
+      ],
+      capabilities: [
+        'MCP_SERVER',
+        'WORKSPACE_ACCESS',
+        'TOOL_CALLS',
+        'DBEAVER_DB_ACCESS',
+        'DATABASE_INSPECTION',
+        'SQL_QUERY',
+        'QA_EXECUTION',
+        'MOBILE_DEV'
+      ],
+      status: cursorBusy.status,
+      permissionPolicy: 'READ_WRITE_ALLOWED',
+      lastHeartbeat: now,
+      currentTaskId: cursorBusy.currentTaskId
+    });
+
+    // Keep Claude row for schema compatibility but mark OFFLINE (not in active IT fleet)
+    server.agentRepo.register({
+      id: 'agent-claude',
+      name: 'Claude Code — (Chưa cài / OFFLINE)',
+      provider: 'claude_code',
+      runtime: 'cli',
+      ideAssociation: 'claude',
+      role: 'QA_ENG',
+      specializations: ['NODEJS', 'PYTHON', 'SYSTEMS'],
+      capabilities: ['CLI_PROCESS', 'TERMINAL_STREAM', 'EXECUTE_COMMAND'],
+      status: 'OFFLINE',
+      permissionPolicy: 'READ_WRITE_ALLOWED',
+      lastHeartbeat: now,
+      currentTaskId: null
+    });
   }
 
   // 6. Resume any running workflows persisted across restarts (Decision Q12, Q13)

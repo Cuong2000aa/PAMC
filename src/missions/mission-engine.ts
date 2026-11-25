@@ -17,14 +17,31 @@ import type {
   TaskRiskLevel
 } from '../core/types.js';
 import { technicalPlanner } from '../planning/planner.js';
+import { loadProjectConventions } from '../planning/project-scanner.js';
+import {
+  buildInitialBrief,
+  detectMissionComplexity,
+  writeMissionBrief
+} from './mission-brief.js';
+import {
+  formatProjectMemoryForPrompt,
+  getProjectMemory,
+  harvestProjectMemoryBaseline,
+  isMemoryReadyForPlanning,
+  memoryContentHash,
+  refreshMemoryFreshness
+} from '../memory/project-memory.js';
 import { eventBus } from '../core/event-bus.js';
+import type { BrainService } from '../brain/brain-service.js';
+import { ensureMissionBrainContext } from '../brain/anti-brain.js';
 
 export class MissionEngine {
   constructor(
     private missionRepo: MissionRepository,
     private taskRepo: TaskRepository,
     private projectRepo: ProjectRepository,
-    private auditRepo: AuditRepository
+    private auditRepo: AuditRepository,
+    private brainService?: BrainService
   ) {}
 
   /**
@@ -58,6 +75,13 @@ export class MissionEngine {
       gitBranch: params.gitBranch || `mission/${params.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30)}`,
       context: params.context || {}
     });
+    // Anti = sole AI brain (Chief of Staff)
+    if (this.brainService) {
+      this.brainService.attachBrain(mission);
+    } else {
+      ensureMissionBrainContext(mission);
+      this.missionRepo.update(mission);
+    }
 
     this.auditRepo.log(
       'system',
@@ -98,7 +122,52 @@ export class MissionEngine {
         : project.repoPath;
     const repoProfile = await technicalPlanner.analyzeRepository(targetRepoPath);
 
-    // 2. Generate planned task definitions
+    // 1b. Project Memory (Cursor-owned understanding) — required spine for Anti↔Cursor continuity
+    let memory = refreshMemoryFreshness(getProjectMemory(project), targetRepoPath);
+    if (!isMemoryReadyForPlanning(memory)) {
+      memory = await harvestProjectMemoryBaseline(targetRepoPath);
+      this.projectRepo.updateProjectMemory(project.id, memory);
+      project.projectMemory = memory;
+    } else if (memory.status === 'STALE') {
+      // Keep Cursor notes; refresh baseline rules digest/fingerprint only
+      const baseline = await harvestProjectMemoryBaseline(targetRepoPath);
+      memory = {
+        ...memory,
+        rulesFingerprint: baseline.rulesFingerprint,
+        rulesDigest: baseline.rulesDigest || memory.rulesDigest,
+        stack: memory.stack.length ? memory.stack : baseline.stack,
+        frameworks: memory.frameworks.length ? memory.frameworks : baseline.frameworks,
+        moduleMap: memory.moduleMap.length ? memory.moduleMap : baseline.moduleMap,
+        status: memory.architectureNotes ? 'WARMED' : 'BASELINE',
+        updatedAt: Date.now(),
+        updatedBy: 'pamc_harvest'
+      };
+      this.projectRepo.updateProjectMemory(project.id, memory);
+      project.projectMemory = memory;
+    }
+
+    // 1c. Seed Mission Brief from Project Memory (Anti reads this — not cold repo)
+    const conventions = loadProjectConventions(targetRepoPath);
+    const complexity = detectMissionComplexity(mission);
+    const memoryDigest = formatProjectMemoryForPrompt(memory);
+    const brief = buildInitialBrief({
+      mission,
+      project,
+      repoPath: targetRepoPath,
+      stack: memory.stack.length
+        ? [...memory.stack, ...memory.frameworks]
+        : [...repoProfile.languages, ...repoProfile.frameworks],
+      conventions,
+      projectMemoryDigest: memoryDigest,
+      projectMemoryVersion: memory.version,
+      projectMemoryHash: memoryContentHash(memory)
+    });
+    if (memory.architectureNotes && !brief.architectureNotes) {
+      brief.architectureNotes = memory.architectureNotes.slice(0, 4000);
+    }
+    writeMissionBrief(mission, brief);
+
+    // 2. Generate planned task definitions (SIMPLE → solo Anti; else full DAG)
     const plannedDefinitions = technicalPlanner.decomposeMission({
       mission,
       repoProfile
@@ -140,10 +209,21 @@ export class MissionEngine {
       createdTasks.push(task);
     }
 
-    // 4. Update mission with planned task IDs and RUNNING status
+    // 4. Update mission with planned task IDs, brief, brain, and RUNNING status
+    ensureMissionBrainContext(mission);
     mission.plannedTaskIds = createdTasks.map((t) => t.id);
     mission.status = 'RUNNING';
     this.missionRepo.update(mission);
+
+    let brainDirective = null as null | { order: string; source: string; id: string };
+    if (this.brainService) {
+      const directive = this.brainService.ensureActiveDirective({
+        mission,
+        tasks: createdTasks,
+        memory
+      });
+      brainDirective = { order: directive.order, source: directive.source, id: directive.id };
+    }
 
     this.auditRepo.log(
       'system',
@@ -151,7 +231,16 @@ export class MissionEngine {
       'PLAN_MISSION',
       'missions',
       mission.id,
-      { plannedTaskCount: createdTasks.length, taskIds: mission.plannedTaskIds }
+      {
+        plannedTaskCount: createdTasks.length,
+        taskIds: mission.plannedTaskIds,
+        complexity,
+        executionMode: brief.executionMode,
+        projectMemoryStatus: memory.status,
+        projectMemoryVersion: memory.version,
+        brainProvider: 'antigravity',
+        brainDirective
+      }
     );
 
     eventBus.publish('mission.planned' as any, {

@@ -21,6 +21,9 @@ import type {
   FunctionalRole,
   TechnicalSpecialization
 } from '../core/types.js';
+import type { ProjectMemory } from '../memory/project-memory.js';
+import { emptyProjectMemory } from '../memory/project-memory.js';
+import type { MissionDirective } from '../brain/anti-brain.js';
 
 export class ProjectRepository {
   constructor(private db: IDatabase) {}
@@ -36,8 +39,8 @@ export class ProjectRepository {
     };
 
     this.db.prepare(`
-      INSERT INTO projects (id, name, slug, description, repo_path, default_branch, quality_policy, sub_projects, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+      INSERT INTO projects (id, name, slug, description, repo_path, default_branch, quality_policy, sub_projects, project_memory, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
     `).run(
       fullProject.id,
       fullProject.name,
@@ -47,6 +50,7 @@ export class ProjectRepository {
       fullProject.defaultBranch,
       JSON.stringify(fullProject.qualityPolicy),
       JSON.stringify(fullProject.subProjects || []),
+      JSON.stringify(fullProject.projectMemory || emptyProjectMemory(fullProject.repoPath)),
       fullProject.createdAt,
       fullProject.updatedAt
     );
@@ -64,12 +68,42 @@ export class ProjectRepository {
     return row ? this.mapRowToProject(row) : undefined;
   }
 
+  findByRepoPath(repoPath: string): Project | undefined {
+    const rows = this.db.prepare('SELECT * FROM projects ORDER BY created_at DESC;').all();
+    const normalized = repoPath.replace(/\/+$/, '');
+    for (const row of rows) {
+      const p = this.mapRowToProject(row);
+      if (p.repoPath.replace(/\/+$/, '') === normalized) return p;
+      const sub = (p.subProjects || []).find((s) => s.repoPath.replace(/\/+$/, '') === normalized);
+      if (sub) return p;
+    }
+    return undefined;
+  }
+
   list(): Project[] {
     const rows = this.db.prepare('SELECT * FROM projects ORDER BY created_at DESC;').all();
     return rows.map((r) => this.mapRowToProject(r));
   }
 
+  updateProjectMemory(projectId: string, memory: ProjectMemory): Project | undefined {
+    const now = Date.now();
+    const result = this.db.prepare(`
+      UPDATE projects SET project_memory = ?, updated_at = ? WHERE id = ?;
+    `).run(JSON.stringify(memory), now, projectId);
+    if (Number(result.changes) === 0) return undefined;
+    return this.findById(projectId);
+  }
+
   private mapRowToProject(row: Record<string, unknown>): Project {
+    let projectMemory: ProjectMemory | null = null;
+    try {
+      const parsed = JSON.parse(String(row.project_memory || '{}'));
+      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+        projectMemory = parsed as ProjectMemory;
+      }
+    } catch {
+      projectMemory = null;
+    }
     return {
       id: String(row.id),
       name: String(row.name),
@@ -79,6 +113,7 @@ export class ProjectRepository {
       defaultBranch: String(row.default_branch),
       qualityPolicy: JSON.parse(String(row.quality_policy || '{}')),
       subProjects: JSON.parse(String(row.sub_projects || '[]')),
+      projectMemory,
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at)
     };
@@ -1001,6 +1036,105 @@ export class ChatRepository {
 
   clearByMission(missionId: string): void {
     this.db.prepare('DELETE FROM chat_messages WHERE mission_id = ?;').run(missionId);
+  }
+}
+
+export class MissionDirectiveRepository {
+  constructor(private db: IDatabase) {}
+
+  nextSeq(missionId: string): number {
+    const row = this.db
+      .prepare('SELECT MAX(seq) AS max_seq FROM mission_directives WHERE mission_id = ?;')
+      .get(missionId);
+    const max = row?.max_seq != null ? Number(row.max_seq) : 0;
+    return max + 1;
+  }
+
+  supersedeActive(missionId: string): void {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE mission_directives SET status = 'SUPERSEDED', updated_at = ?
+         WHERE mission_id = ? AND status IN ('ACTIVE', 'PENDING');`
+      )
+      .run(now, missionId);
+  }
+
+  insert(directive: MissionDirective, options?: { supersedeActive?: boolean }): MissionDirective {
+    if (options?.supersedeActive !== false) {
+      this.supersedeActive(directive.missionId);
+    }
+    this.db
+      .prepare(
+        `INSERT INTO mission_directives (
+          id, mission_id, seq, order_kind, executor, rationale, target_task_id,
+          status, source, created_by, payload, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+      )
+      .run(
+        directive.id,
+        directive.missionId,
+        directive.seq,
+        directive.order,
+        directive.executor,
+        directive.rationale,
+        directive.targetTaskId || null,
+        directive.status,
+        directive.source,
+        directive.createdBy,
+        JSON.stringify(directive.payload || {}),
+        directive.createdAt,
+        directive.updatedAt
+      );
+    return directive;
+  }
+
+  markDone(id: string): boolean {
+    const now = Date.now();
+    const result = this.db
+      .prepare(`UPDATE mission_directives SET status = 'DONE', updated_at = ? WHERE id = ?;`)
+      .run(now, id);
+    return result.changes > 0;
+  }
+
+  getActive(missionId: string): MissionDirective | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM mission_directives
+         WHERE mission_id = ? AND status = 'ACTIVE'
+         ORDER BY seq DESC LIMIT 1;`
+      )
+      .get(missionId);
+    return row ? this.mapRow(row) : null;
+  }
+
+  listByMission(missionId: string, limit = 50): MissionDirective[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM mission_directives
+         WHERE mission_id = ?
+         ORDER BY seq DESC LIMIT ?;`
+      )
+      .all(missionId, limit);
+    return rows.map((r) => this.mapRow(r));
+  }
+
+  private mapRow(row: Record<string, unknown>): MissionDirective {
+    return {
+      id: String(row.id),
+      missionId: String(row.mission_id),
+      seq: Number(row.seq),
+      order: String(row.order_kind) as MissionDirective['order'],
+      executor: String(row.executor) as MissionDirective['executor'],
+      rationale: String(row.rationale || ''),
+      targetTaskId: row.target_task_id ? String(row.target_task_id) : null,
+      status: String(row.status) as MissionDirective['status'],
+      source: String(row.source) as MissionDirective['source'],
+      createdBy: String(row.created_by || ''),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+      payload: JSON.parse(String(row.payload || '{}'))
+    };
   }
 }
 

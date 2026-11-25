@@ -6,6 +6,7 @@
 import type { TaskRepository, AgentRepository } from '../db/repositories.js';
 import type { Task, Agent } from '../core/types.js';
 import { eventBus } from '../core/event-bus.js';
+import { isAgentEligibleForDepartmentTask } from './role-matrix.js';
 
 export interface DispatchResult {
   success: boolean;
@@ -27,47 +28,10 @@ export class TaskDispatcher {
   }
 
   /**
-   * Determine whether an agent matches a task's role and specialization requirements.
-   * - SOFTWARE_ENGINEER handles Frontend, Backend, Mobile, Database, and Integration implementation tasks.
-   * - QA_ENG handles Testing, Code Review, Regression, and Security QA tasks.
-   * - ARCHITECT handles Architecture, Planning, and Tech Lead delivery coordination tasks.
-   * - Database tasks (DATABASE_ENG) also match agents equipped with DATABASE_INSPECTION / DBeaver capabilities.
+   * IT-department eligibility: Architecture bay (Antigravity) + Engineering bay (Cursor).
    */
   private isAgentEligibleForTask(agent: Agent, task: Task): boolean {
-    if (agent.role === task.requiredRole) {
-      return agent.specializations.includes(task.requiredSpecialization);
-    }
-
-    if (
-      agent.role === 'SOFTWARE_ENGINEER' &&
-      ['SOFTWARE_ENGINEER', 'FRONTEND_DEV', 'BACKEND_DEV', 'MOBILE_DEV', 'DATABASE_ENG'].includes(task.requiredRole)
-    ) {
-      return true;
-    }
-
-    if (
-      agent.role === 'QA_ENG' &&
-      ['QA_ENG', 'CODE_REVIEWER', 'SECURITY_REVIEWER'].includes(task.requiredRole)
-    ) {
-      return true;
-    }
-
-    if (
-      agent.role === 'ARCHITECT' &&
-      ['ARCHITECT', 'PLANNER', 'TECH_LEAD'].includes(task.requiredRole)
-    ) {
-      return true;
-    }
-
-    if (
-      task.requiredRole === 'DATABASE_ENG' &&
-      agent.specializations.includes(task.requiredSpecialization) &&
-      (agent.capabilities.includes('DATABASE_INSPECTION') || agent.capabilities.includes('DBEAVER_DB_ACCESS'))
-    ) {
-      return true;
-    }
-
-    return false;
+    return isAgentEligibleForDepartmentTask(agent, task.requiredRole, task.requiredSpecialization);
   }
 
   /**

@@ -223,5 +223,46 @@ export class SQLiteDatabase implements IDatabase {
           .run(5, '005_mission_chat_messages', Date.now());
       });
     }
+
+    // 7. Check migration v6 (Project Memory — Cursor-warmed shared understanding)
+    const v6Row = this.prepare('SELECT version FROM schema_migrations WHERE version = 6;').get();
+    if (!v6Row) {
+      this.transaction(() => {
+        try {
+          this.db.exec("ALTER TABLE projects ADD COLUMN project_memory TEXT NOT NULL DEFAULT '{}';");
+        } catch {}
+        this.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);')
+          .run(6, '006_project_memory', Date.now());
+      });
+    }
+
+    // 8. Check migration v7 (Anti Brain mission directives)
+    const v7Row = this.prepare('SELECT version FROM schema_migrations WHERE version = 7;').get();
+    if (!v7Row) {
+      this.transaction(() => {
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS mission_directives (
+            id TEXT PRIMARY KEY,
+            mission_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            order_kind TEXT NOT NULL,
+            executor TEXT NOT NULL,
+            rationale TEXT NOT NULL DEFAULT '',
+            target_task_id TEXT,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            source TEXT NOT NULL DEFAULT 'POLICY_FALLBACK',
+            created_by TEXT NOT NULL DEFAULT 'pamc_policy',
+            payload TEXT NOT NULL DEFAULT '{}',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            FOREIGN KEY(mission_id) REFERENCES missions(id) ON DELETE CASCADE
+          );
+          CREATE INDEX IF NOT EXISTS idx_directives_mission ON mission_directives(mission_id, seq DESC);
+          CREATE INDEX IF NOT EXISTS idx_directives_status ON mission_directives(mission_id, status);
+        `);
+        this.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);')
+          .run(7, '007_mission_directives_anti_brain', Date.now());
+      });
+    }
   }
 }

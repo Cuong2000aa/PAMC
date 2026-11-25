@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS projects (
     default_branch TEXT NOT NULL DEFAULT 'main',
     quality_policy TEXT NOT NULL, -- JSON
     sub_projects TEXT NOT NULL DEFAULT '[]', -- JSON array of sub-repos/apps
+    project_memory TEXT NOT NULL DEFAULT '{}', -- JSON: Cursor-warmed shared source understanding
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -184,3 +185,24 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_mission ON chat_messages(mission_id, created_at);
+
+-- Anti Brain directives (Chief of Staff orders)
+CREATE TABLE IF NOT EXISTS mission_directives (
+    id TEXT PRIMARY KEY,
+    mission_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    order_kind TEXT NOT NULL,
+    executor TEXT NOT NULL,
+    rationale TEXT NOT NULL DEFAULT '',
+    target_task_id TEXT,
+    status TEXT NOT NULL DEFAULT 'ACTIVE',
+    source TEXT NOT NULL DEFAULT 'POLICY_FALLBACK',
+    created_by TEXT NOT NULL DEFAULT 'pamc_policy',
+    payload TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY(mission_id) REFERENCES missions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_directives_mission ON mission_directives(mission_id, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_directives_status ON mission_directives(mission_id, status);
