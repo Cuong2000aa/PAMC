@@ -1145,7 +1145,7 @@ export class PamcServer {
             status: 'IN_PROGRESS',
             priority: 'MEDIUM',
             riskLevel: 'LOW',
-            requiredRole: s.provider === 'cursor' ? 'FRONTEND_DEV' : 'ARCHITECT',
+            requiredRole: s.provider === 'cursor' ? 'SOFTWARE_ENGINEER' : 'ARCHITECT',
             requiredSpecialization: 'TYPESCRIPT',
             assignedAgentId: agentId,
             dependencies: [],

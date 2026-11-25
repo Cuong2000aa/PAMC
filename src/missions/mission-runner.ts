@@ -644,6 +644,23 @@ export class MissionRunner {
     return { reclaimedTasks, releasedLocks, resumedMissions };
   }
 
+  private isRoleCompatible(agentRole: string, requiredRole: string): boolean {
+    if (agentRole === requiredRole) return true;
+    if (
+      agentRole === 'SOFTWARE_ENGINEER' &&
+      ['SOFTWARE_ENGINEER', 'FRONTEND_DEV', 'BACKEND_DEV', 'MOBILE_DEV', 'DATABASE_ENG'].includes(requiredRole)
+    ) {
+      return true;
+    }
+    if (agentRole === 'QA_ENG' && ['QA_ENG', 'CODE_REVIEWER', 'SECURITY_REVIEWER'].includes(requiredRole)) {
+      return true;
+    }
+    if (agentRole === 'ARCHITECT' && ['ARCHITECT', 'PLANNER', 'TECH_LEAD'].includes(requiredRole)) {
+      return true;
+    }
+    return false;
+  }
+
   /**
    * Resolve an available agent matching task requirements
    */
@@ -656,26 +673,31 @@ export class MissionRunner {
     }
 
     const agents = this.agentRepo.list();
-    // 1. Try matching role, specialization, and IDLE status
-    const idleMatch = agents.find(
+    // 1. Try matching exact role, specialization, and IDLE status
+    const exactIdleMatch = agents.find(
       (a) =>
         a.status === 'IDLE' &&
         a.role === task.requiredRole &&
         a.specializations.includes(task.requiredSpecialization)
     );
-    if (idleMatch) return idleMatch;
+    if (exactIdleMatch) return exactIdleMatch;
 
-    // 2. Try matching role and specialization
+    // 2. Try matching compatible role (e.g. SOFTWARE_ENGINEER -> BACKEND_DEV/FRONTEND_DEV/MOBILE_DEV/DATABASE_ENG) and IDLE status
+    const compatIdleMatch = agents.find(
+      (a) => a.status === 'IDLE' && this.isRoleCompatible(a.role, task.requiredRole)
+    );
+    if (compatIdleMatch) return compatIdleMatch;
+
+    // 3. Try matching compatible role even if currently BUSY (non-offline/error)
     const roleMatch = agents.find(
       (a) =>
         a.status !== 'OFFLINE' &&
         a.status !== 'ERROR' &&
-        a.role === task.requiredRole &&
-        a.specializations.includes(task.requiredSpecialization)
+        this.isRoleCompatible(a.role, task.requiredRole)
     );
     if (roleMatch) return roleMatch;
 
-    // 3. Fallback: Any available agent
+    // 4. Fallback: Any available agent
     return agents.find((a) => a.status === 'IDLE') || agents[0] || null;
   }
 }

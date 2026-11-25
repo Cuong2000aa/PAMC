@@ -71,6 +71,7 @@ export type FunctionalRole =
   | 'ARCHITECT'
   | 'PLANNER'
   | 'TECH_LEAD'
+  | 'SOFTWARE_ENGINEER'
   | 'BACKEND_DEV'
   | 'FRONTEND_DEV'
   | 'MOBILE_DEV'
