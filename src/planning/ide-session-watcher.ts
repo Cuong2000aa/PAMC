@@ -26,13 +26,47 @@ export interface DiscoveredIdeSession {
 export class IdeSessionWatcher {
   private antigravityBrainDir: string;
   private cursorGlobalDbPath: string;
+  private cursorProjectsDir: string;
 
-  constructor(options?: { antigravityBrainDir?: string; cursorGlobalDbPath?: string }) {
+  constructor(options?: {
+    antigravityBrainDir?: string;
+    cursorGlobalDbPath?: string;
+    cursorProjectsDir?: string;
+  }) {
     this.antigravityBrainDir =
       options?.antigravityBrainDir || path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
     this.cursorGlobalDbPath =
       options?.cursorGlobalDbPath ||
       path.join(os.homedir(), 'Library', 'Application Support', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+    this.cursorProjectsDir =
+      options?.cursorProjectsDir || path.join(os.homedir(), '.cursor', 'projects');
+  }
+
+  private findCursorAgentTranscript(composerId: string): { firstPrompt?: string; messageCount: number } | null {
+    if (!fs.existsSync(this.cursorProjectsDir)) return null;
+    try {
+      for (const projDir of fs.readdirSync(this.cursorProjectsDir)) {
+        const jsonlPath = path.join(this.cursorProjectsDir, projDir, 'agent-transcripts', composerId, `${composerId}.jsonl`);
+        if (fs.existsSync(jsonlPath)) {
+          const lines = fs.readFileSync(jsonlPath, 'utf8').split('\n').filter(Boolean);
+          let firstPrompt: string | undefined;
+          for (const line of lines) {
+            try {
+              const obj = JSON.parse(line);
+              if (obj.role === 'user' && obj.message?.content) {
+                const raw = Array.isArray(obj.message.content)
+                  ? obj.message.content.map((c: any) => c.text || '').join('\n')
+                  : String(obj.message.content);
+                firstPrompt = raw.trim();
+                break;
+              }
+            } catch {}
+          }
+          return { firstPrompt, messageCount: lines.length };
+        }
+      }
+    } catch {}
+    return null;
   }
 
   private matchProject(text: string, projects: Project[]): Project | null {
@@ -137,14 +171,14 @@ export class IdeSessionWatcher {
         try {
           const d = JSON.parse(String(r.value));
           const headers = d.fullConversationHeadersOnly || d.conversation || [];
-          if (!d.name || !Array.isArray(headers) || headers.length === 0) continue;
+          if (!d.name) continue;
           const composerId = String(r.key).replace('composerData:', '');
           parsed.push({
             composerId,
             name: String(d.name),
             updatedAt: Number(d.lastUpdatedAt || d.createdAt || 0),
-            msgCount: headers.length,
-            firstBubbleId: headers[0]?.bubbleId
+            msgCount: Array.isArray(headers) ? headers.length : 0,
+            firstBubbleId: Array.isArray(headers) ? headers[0]?.bubbleId : undefined
           });
         } catch {}
       }
@@ -154,6 +188,8 @@ export class IdeSessionWatcher {
       const results: DiscoveredIdeSession[] = [];
       for (const item of parsed.slice(0, limit)) {
         let firstPrompt = item.name;
+        let msgCount = item.msgCount;
+
         if (item.firstBubbleId) {
           try {
             const bRow = db
@@ -164,6 +200,12 @@ export class IdeSessionWatcher {
               if (b.text) firstPrompt = String(b.text).trim();
             }
           } catch {}
+        } else {
+          const transcript = this.findCursorAgentTranscript(item.composerId);
+          if (transcript) {
+            if (transcript.firstPrompt) firstPrompt = transcript.firstPrompt;
+            if (transcript.messageCount > 0) msgCount = transcript.messageCount;
+          }
         }
 
         const matched = this.matchProject(`${item.name}\n${firstPrompt}`, projects);
@@ -172,7 +214,7 @@ export class IdeSessionWatcher {
           provider: 'cursor',
           title: item.name.slice(0, 80),
           firstPrompt: firstPrompt.slice(0, 1200),
-          messageCount: item.msgCount,
+          messageCount: msgCount,
           updatedAt: item.updatedAt,
           matchedProjectId: matched?.id || null,
           matchedProjectName: matched?.name || null
