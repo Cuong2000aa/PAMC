@@ -21,7 +21,8 @@ import {
   WorkflowRepository,
   AuditRepository,
   MissionRepository,
-  UserRepository
+  UserRepository,
+  ChatRepository
 } from '../db/repositories.js';
 import { TaskDispatcher } from '../controlplane/dispatcher.js';
 import { TaskLifecycleManager } from '../controlplane/task-lifecycle.js';
@@ -37,7 +38,7 @@ import { RBACManager, sessionManager, type Role, type UserSession } from '../sec
 import { SecretManager, secretManager } from '../security/secret-manager.js';
 import { DatabasePolicyGuard } from '../security/db-policy.js';
 import { CursorConnector } from '../mcp/cursor-connector.js';
-import { scanProjectsDirectory } from '../planning/project-scanner.js';
+import { scanProjectsDirectory, loadProjectConventions } from '../planning/project-scanner.js';
 import { eventBus } from '../core/event-bus.js';
 
 export interface ServerConfig {
@@ -62,6 +63,7 @@ export class PamcServer {
   public auditRepo: AuditRepository;
   public missionRepo: MissionRepository;
   public userRepo: UserRepository;
+  public chatRepo: ChatRepository;
 
   // Services
   public dispatcher: TaskDispatcher;
@@ -87,6 +89,7 @@ export class PamcServer {
     this.auditRepo = new AuditRepository(db);
     this.missionRepo = new MissionRepository(db);
     this.userRepo = new UserRepository(db as any);
+    this.chatRepo = new ChatRepository(db);
 
     // Wire user store into session manager
     sessionManager.setUserStore(this.userRepo);
@@ -490,6 +493,122 @@ export class PamcServer {
           prNumber: body.prNumber
         });
         return this.sendJson(req, res, 200, updated);
+      }
+      if (pathname.startsWith('/api/missions/') && pathname.endsWith('/chat') && method === 'GET') {
+        if (!this.checkPermission(req, res, 'mission:read')) return;
+        const missionId = pathname.replace('/api/missions/', '').replace('/chat', '');
+        const m = this.missionRepo.findById(missionId);
+        if (!m) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        return this.sendJson(req, res, 200, this.chatRepo.listByMission(missionId));
+      }
+      if (pathname.startsWith('/api/missions/') && pathname.endsWith('/chat') && method === 'DELETE') {
+        if (!this.checkPermission(req, res, 'mission:run')) return;
+        const missionId = pathname.replace('/api/missions/', '').replace('/chat', '');
+        this.chatRepo.clearByMission(missionId);
+        return this.sendJson(req, res, 200, { success: true });
+      }
+      if (pathname.startsWith('/api/missions/') && pathname.endsWith('/chat') && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:run')) return;
+        const missionId = pathname.replace('/api/missions/', '').replace('/chat', '');
+        const m = this.missionRepo.findById(missionId);
+        if (!m) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const project = this.projectRepo.findById(m.projectId);
+        if (!project) return this.sendJson(req, res, 404, { error: 'Project not found' });
+
+        const body = await this.parseJsonBody(req);
+        const text = String(body.message || '').trim();
+        if (!text) return this.sendJson(req, res, 400, { error: 'message is required' });
+
+        const requestedAgentId = String(body.agentId || 'agent-antigravity');
+        const agent = this.agentRepo.findById(requestedAgentId) || this.agentRepo.list()[0];
+        const targetWorkspace = typeof body.subProjectPath === 'string' && body.subProjectPath.trim() && fs.existsSync(body.subProjectPath.trim())
+          ? body.subProjectPath.trim()
+          : project.repoPath;
+
+        const userMessage = this.chatRepo.addMessage({
+          missionId,
+          taskId: body.taskId || null,
+          sender: 'USER',
+          agentId: agent?.id || null,
+          content: text,
+          filesChanged: []
+        });
+
+        let agentMessage: any;
+        try {
+          const adapter = agent ? this.adapterRegistry.getByProvider(agent.provider) : undefined;
+          if (!adapter) {
+            throw new Error(`Adapter for agent "${requestedAgentId}" is not registered.`);
+          }
+
+          const history = this.chatRepo.listByMission(missionId, 8);
+          const historyContext = history
+            .slice(-6, -1)
+            .map((h) => `[${h.sender}]: ${h.content}`)
+            .join('\n');
+          const conventions = loadProjectConventions(targetWorkspace);
+          const parentConventions = targetWorkspace !== project.repoPath
+            ? loadProjectConventions(project.repoPath)
+            : { promptBlock: '' };
+
+          const prompt = [
+            `Mission: ${m.title}`,
+            `Workspace: ${targetWorkspace}`,
+            historyContext ? `Recent Conversation:\n${historyContext}` : '',
+            `User Instruction:\n${text}`,
+            parentConventions.promptBlock,
+            conventions.promptBlock
+          ].filter(Boolean).join('\n\n');
+
+          const preSnap = await this.workspaceManager.takeSnapshot(targetWorkspace);
+          const session = await adapter.createSession(agent.id, targetWorkspace);
+          const handle = await adapter.sendTask(session.sessionId, {
+            taskId: body.taskId || `chat-${missionId}`,
+            title: `Chat: ${m.title}`,
+            prompt,
+            workspacePath: targetWorkspace
+          });
+
+          let responseText = '';
+          for await (const ev of adapter.streamEvents(handle.executionId)) {
+            if (ev.content) {
+              responseText += ev.content;
+              eventBus.publish('agent.stream_chunk' as any, {
+                missionId,
+                agentId: agent.id,
+                chunk: ev.content
+              });
+            }
+          }
+          const result = await adapter.getResult(handle.executionId);
+          if (!responseText.trim()) {
+            responseText = result.output || (result.success ? 'Completed.' : 'Agent execution failed.');
+          }
+          const postSnap = await this.workspaceManager.takeSnapshot(targetWorkspace);
+          const delta = this.workspaceManager.computeDelta(preSnap, postSnap);
+          const filesChanged = Array.from(new Set([...delta.created, ...delta.modified, ...(result.filesChanged || [])]));
+
+          agentMessage = this.chatRepo.addMessage({
+            missionId,
+            taskId: body.taskId || null,
+            sender: result.success ? 'AGENT' : 'SYSTEM',
+            agentId: agent.id,
+            content: secretManager.redact(responseText),
+            filesChanged
+          });
+        } catch (err: any) {
+          agentMessage = this.chatRepo.addMessage({
+            missionId,
+            taskId: body.taskId || null,
+            sender: 'SYSTEM',
+            agentId: agent?.id || null,
+            content: `Agent không thể thực thi: ${err.message}`,
+            filesChanged: []
+          });
+        }
+
+        eventBus.publish('mission.chat' as any, { missionId, agentMessage });
+        return this.sendJson(req, res, 200, { userMessage, agentMessage });
       }
       if (pathname.startsWith('/api/missions/') && method === 'GET') {
         if (!this.checkPermission(req, res, 'mission:read')) return;

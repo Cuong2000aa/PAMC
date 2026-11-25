@@ -170,3 +170,17 @@ CREATE TABLE IF NOT EXISTS secrets_metadata (
     description TEXT,
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id TEXT PRIMARY KEY,
+    mission_id TEXT NOT NULL,
+    task_id TEXT,
+    sender TEXT NOT NULL,                          -- 'USER' | 'AGENT' | 'SYSTEM'
+    agent_id TEXT,
+    content TEXT NOT NULL,
+    files_changed TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY(mission_id) REFERENCES missions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_mission ON chat_messages(mission_id, created_at);

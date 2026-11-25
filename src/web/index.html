@@ -72,90 +72,63 @@
   <!-- MAIN APPLICATION SHELL -->
   <div class="flex-1 flex overflow-hidden">
 
-    <!-- SIDEBAR NAVIGATION: 19 REQUIRED SCREENS -->
-    <aside class="w-64 border-r border-slate-800 bg-slate-900/60 flex flex-col flex-shrink-0 select-none">
-      <div class="p-3 text-[10px] font-bold text-slate-400 uppercase tracking-wider font-mono">Operations Control</div>
-      <nav class="flex-1 overflow-y-auto space-y-0.5 px-2 text-xs">
-        <!-- 1. Overview Dashboard -->
-        <a href="#overview" data-screen="overview" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition active">
-          <i class="fa-solid fa-gauge-high w-4 text-center"></i> <span>1. Overview Dashboard</span>
+    <!-- SIDEBAR NAVIGATION (STREAMLINED) -->
+    <aside class="w-60 border-r border-slate-800 bg-slate-900/60 flex flex-col flex-shrink-0 select-none">
+      <div class="p-3 text-[10px] font-bold text-slate-400 uppercase tracking-wider font-mono">Mission Control</div>
+      <nav class="flex-1 overflow-y-auto space-y-1 px-2 text-xs">
+        <a href="#missions" data-screen="missions" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition active">
+          <i class="fa-solid fa-sitemap w-4 text-center text-amber-400"></i> <span>Mission Control</span>
         </a>
-        <!-- Missions & Planning -->
-        <a href="#missions" data-screen="missions" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-sitemap w-4 text-center text-amber-400"></i> <span>Missions & Planning</span>
-        </a>
-        <!-- 2. Projects -->
         <a href="#projects" data-screen="projects" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-folder-tree w-4 text-center"></i> <span>2. Projects</span>
+          <i class="fa-solid fa-folder-tree w-4 text-center text-emerald-400"></i> <span>Projects</span>
         </a>
-        <!-- 3. Project Detail -->
-        <a href="#project-detail" data-screen="project-detail" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-folder-open w-4 text-center"></i> <span>3. Project Detail</span>
-        </a>
-        <!-- 4. Task Board -->
         <a href="#task-board" data-screen="task-board" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-table-columns w-4 text-center"></i> <span>4. Task Board</span>
+          <i class="fa-solid fa-table-columns w-4 text-center"></i> <span>Task Board</span>
         </a>
-        <!-- 5. Task Detail -->
-        <a href="#task-detail" data-screen="task-detail" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-list-check w-4 text-center"></i> <span>5. Task Detail</span>
-        </a>
-        <!-- 6. Agent Management -->
-        <a href="#agents" data-screen="agents" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-robot w-4 text-center"></i> <span>6. Agent Management</span>
-        </a>
-        <!-- 7. Agent Monitor -->
-        <a href="#agent-monitor" data-screen="agent-monitor" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-heart-pulse w-4 text-center"></i> <span>7. Agent Monitor</span>
-        </a>
-        <!-- 8. Workflow Designer -->
-        <a href="#workflows" data-screen="workflows" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-diagram-project w-4 text-center"></i> <span>8. Workflow Designer</span>
-        </a>
-        <!-- 9. Execution Timeline -->
-        <a href="#timeline" data-screen="timeline" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-timeline w-4 text-center"></i> <span>9. Execution Timeline</span>
-        </a>
-        <!-- 10. Workspace Monitor -->
-        <a href="#workspace" data-screen="workspace" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-lock w-4 text-center"></i> <span>10. Workspace Monitor</span>
-        </a>
-        <!-- 11. Git Management -->
         <a href="#git" data-screen="git" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-brands fa-git-alt w-4 text-center text-orange-400"></i> <span>11. Git Management</span>
+          <i class="fa-brands fa-git-alt w-4 text-center text-orange-400"></i> <span>Git &amp; Branches</span>
         </a>
-        <!-- 12. Pull/Merge Requests -->
         <a href="#pull-requests" data-screen="pull-requests" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-code-pull-request w-4 text-center"></i> <span>12. Pull/Merge Requests</span>
+          <i class="fa-solid fa-code-pull-request w-4 text-center"></i> <span>Pull / Merge Requests</span>
         </a>
-        <!-- 13. Quality Verification -->
-        <a href="#quality" data-screen="quality" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-shield-halved w-4 text-center text-emerald-400"></i> <span>13. Quality Verification</span>
-        </a>
-        <!-- 14. Review Center -->
-        <a href="#review" data-screen="review" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-user-check w-4 text-center"></i> <span>14. Review Center</span>
-        </a>
-        <!-- 15. Logs and Evidence -->
-        <a href="#evidence" data-screen="evidence" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-file-invoice w-4 text-center"></i> <span>15. Logs and Evidence</span>
-        </a>
-        <!-- 16. Database Policies -->
-        <a href="#db-policies" data-screen="db-policies" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-database w-4 text-center"></i> <span>16. Database Policies</span>
-        </a>
-        <!-- 17. Integrations -->
         <a href="#integrations" data-screen="integrations" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-plug w-4 text-center"></i> <span>17. Integrations</span>
+          <i class="fa-solid fa-plug w-4 text-center"></i> <span>Integrations</span>
         </a>
-        <!-- 18. Security & Permissions -->
-        <a href="#security" data-screen="security" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-key w-4 text-center"></i> <span>18. Security & Permissions</span>
-        </a>
-        <!-- 19. Settings -->
-        <a href="#settings" data-screen="settings" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-800 text-slate-300 transition">
-          <i class="fa-solid fa-sliders w-4 text-center"></i> <span>19. Settings</span>
-        </a>
+
+        <details class="pt-3 mt-3 border-t border-slate-800/80">
+          <summary class="px-3 py-1.5 text-[10px] font-bold text-slate-500 uppercase tracking-wider font-mono cursor-pointer hover:text-slate-300 select-none">
+            Nâng cao (Advanced)
+          </summary>
+          <div class="space-y-0.5 mt-1">
+            <a href="#overview" data-screen="overview" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
+              <i class="fa-solid fa-gauge-high w-4 text-center"></i> <span>Overview Dashboard</span>
+            </a>
+            <a href="#agents" data-screen="agents" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
+              <i class="fa-solid fa-robot w-4 text-center"></i> <span>Agent Management</span>
+            </a>
+            <a href="#agent-monitor" data-screen="agent-monitor" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
+              <i class="fa-solid fa-heart-pulse w-4 text-center"></i> <span>Agent Monitor</span>
+            </a>
+            <a href="#workspace" data-screen="workspace" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
+              <i class="fa-solid fa-lock w-4 text-center"></i> <span>Workspace Locks</span>
+            </a>
+            <a href="#quality" data-screen="quality" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
+              <i class="fa-solid fa-shield-halved w-4 text-center"></i> <span>Quality Gates</span>
+            </a>
+            <a href="#review" data-screen="review" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
+              <i class="fa-solid fa-user-check w-4 text-center"></i> <span>Review Center</span>
+            </a>
+            <a href="#db-policies" data-screen="db-policies" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
+              <i class="fa-solid fa-database w-4 text-center"></i> <span>Database &amp; SQL</span>
+            </a>
+            <a href="#security" data-screen="security" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
+              <i class="fa-solid fa-key w-4 text-center"></i> <span>Security &amp; RBAC</span>
+            </a>
+            <a href="#settings" data-screen="settings" class="nav-item flex items-center gap-3 px-3 py-1.5 rounded-md hover:bg-slate-800 text-slate-400 transition">
+              <i class="fa-solid fa-sliders w-4 text-center"></i> <span>Settings</span>
+            </a>
+          </div>
+        </details>
       </nav>
       <div class="p-3 border-t border-slate-800 text-[10px] text-slate-500 font-mono text-center">
         PAMC Core v1.0.0-prod
@@ -182,7 +155,7 @@
   <script>
     // State store
     const state = {
-      currentScreen: 'overview',
+      currentScreen: 'missions',
       projects: [],
       missions: [],
       tasks: [],
@@ -1026,8 +999,105 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
               </details>
             </div>
           `}
+
+          <!-- Interactive Agent Chat (Trao đổi & Sửa code trực tiếp như IDE) -->
+          <div class="rounded-xl bg-slate-950/80 border border-slate-800 p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h4 class="text-xs font-bold text-white flex items-center gap-2">
+                <i class="fa-solid fa-comments text-brand-400"></i> Chat trao đổi &amp; sửa trực tiếp với Agent
+              </h4>
+              <div class="flex items-center gap-2 text-[11px]">
+                <select id="chat-agent-select" class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-slate-200 font-mono">
+                  ${state.agents.map(a => `<option value="${a.id}">${a.name} (${a.provider})</option>`).join('')}
+                </select>
+                ${(project && project.subProjects && project.subProjects.length > 0) ? `
+                  <select id="chat-subproj-select" class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-cyan-300 font-mono">
+                    <option value="">Toàn bộ ${project.name}</option>
+                    ${project.subProjects.map(sp => `<option value="${sp.repoPath}">${sp.relativePath}</option>`).join('')}
+                  </select>
+                ` : ''}
+                <button onclick="clearMissionChat('${m.id}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-700">Xóa chat</button>
+              </div>
+            </div>
+            <div id="mission-chat-messages" class="max-h-64 overflow-y-auto space-y-2 p-3 rounded-lg bg-slate-900/70 border border-slate-800/80 text-xs">
+              <div class="text-slate-500 text-center py-3">Đang tải lịch sử chat...</div>
+            </div>
+            <div class="flex gap-2">
+              <input id="mission-chat-input" type="text" onkeydown="if(event.key==='Enter'){sendMissionChat('${m.id}')}" placeholder="VD: Chỗ API /orders bị sai validate, sửa lại giúp tao..." class="flex-1 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none focus:border-brand-500" />
+              <button id="mission-chat-send" onclick="sendMissionChat('${m.id}')" class="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-semibold shrink-0">
+                Gửi &amp; Sửa
+              </button>
+            </div>
+          </div>
         </div>
       `;
+      loadMissionChat(m.id);
+    }
+
+    async function loadMissionChat(missionId) {
+      const box = document.getElementById('mission-chat-messages');
+      if (!box) return;
+      try {
+        const msgs = await api(`/api/missions/${missionId}/chat`);
+        if (!msgs || msgs.length === 0) {
+          box.innerHTML = '<div class="text-slate-500 text-center py-4">Chưa có tin nhắn nào. Hãy nhắn cho Agent nếu cần sửa hoặc hỏi thêm về Mission này.</div>';
+          return;
+        }
+        box.innerHTML = msgs.map(msg => {
+          const isUser = msg.sender === 'USER';
+          const isSys = msg.sender === 'SYSTEM';
+          const badge = isUser ? 'Bạn' : isSys ? 'Hệ thống' : (msg.agentId || 'Agent');
+          const cls = isUser ? 'bg-brand-600/20 border-brand-500/30 ml-8' : isSys ? 'bg-amber-500/10 border-amber-500/30 text-amber-200' : 'bg-slate-800/80 border-slate-700 mr-8';
+          return `
+            <div class="p-2.5 rounded-lg border ${cls} space-y-1">
+              <div class="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                <span class="font-bold ${isUser ? 'text-brand-300' : isSys ? 'text-amber-300' : 'text-emerald-400'}">${badge}</span>
+                <span>${new Date(msg.createdAt).toLocaleTimeString()}</span>
+              </div>
+              <div class="text-slate-200 whitespace-pre-wrap">${msg.content}</div>
+              ${(msg.filesChanged && msg.filesChanged.length > 0) ? `
+                <div class="text-[10px] font-mono text-cyan-300 pt-1">Files sửa: ${msg.filesChanged.join(', ')}</div>
+              ` : ''}
+            </div>
+          `;
+        }).join('');
+        box.scrollTop = box.scrollHeight;
+      } catch (err) {
+        box.innerHTML = `<div class="text-rose-400 text-xs">Không tải được chat: ${err.message}</div>`;
+      }
+    }
+
+    async function sendMissionChat(missionId) {
+      const input = document.getElementById('mission-chat-input');
+      const btn = document.getElementById('mission-chat-send');
+      const agentSel = document.getElementById('chat-agent-select');
+      const subSel = document.getElementById('chat-subproj-select');
+      const msg = input ? input.value.trim() : '';
+      if (!msg) return;
+
+      input.value = '';
+      if (btn) { btn.disabled = true; btn.textContent = 'Đang xử lý...'; }
+      try {
+        await api(`/api/missions/${missionId}/chat`, {
+          method: 'POST',
+          body: JSON.stringify({
+            message: msg,
+            agentId: agentSel ? agentSel.value : 'agent-antigravity',
+            subProjectPath: subSel ? subSel.value : ''
+          })
+        });
+        await loadMissionChat(missionId);
+      } catch (err) {
+        alert('Lỗi gửi chat: ' + err.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Gửi & Sửa'; }
+      }
+    }
+
+    async function clearMissionChat(missionId) {
+      if (!confirm('Xóa lịch sử chat của mission này?')) return;
+      await api(`/api/missions/${missionId}/chat`, { method: 'DELETE' });
+      await loadMissionChat(missionId);
     }
 
     // 2. PROJECTS SCREEN

@@ -915,3 +915,88 @@ export class UserRepository {
   }
 }
 
+export interface ChatMessage {
+  id: string;
+  missionId: string;
+  taskId?: string | null;
+  sender: 'USER' | 'AGENT' | 'SYSTEM';
+  agentId?: string | null;
+  content: string;
+  filesChanged: string[];
+  createdAt: number;
+}
+
+export class ChatRepository {
+  constructor(private db: IDatabase) {}
+
+  addMessage(msg: Omit<ChatMessage, 'id' | 'createdAt'>): ChatMessage {
+    const id = randomUUID();
+    const createdAt = Date.now();
+    // Bound content size to keep SQLite lightweight
+    const boundedContent = msg.content.length > 16000
+      ? `${msg.content.slice(0, 15900)}\n...[truncated for lightweight DB storage]`
+      : msg.content;
+
+    this.db.prepare(`
+      INSERT INTO chat_messages (id, mission_id, task_id, sender, agent_id, content, files_changed, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+    `).run(
+      id,
+      msg.missionId,
+      msg.taskId || null,
+      msg.sender,
+      msg.agentId || null,
+      boundedContent,
+      JSON.stringify(msg.filesChanged || []),
+      createdAt
+    );
+
+    // Keep at most 200 recent messages per mission
+    this.db.prepare(`
+      DELETE FROM chat_messages
+      WHERE mission_id = ?
+        AND id NOT IN (
+          SELECT id FROM chat_messages
+          WHERE mission_id = ?
+          ORDER BY created_at DESC
+          LIMIT 200
+        );
+    `).run(msg.missionId, msg.missionId);
+
+    return {
+      id,
+      missionId: msg.missionId,
+      taskId: msg.taskId || null,
+      sender: msg.sender,
+      agentId: msg.agentId || null,
+      content: boundedContent,
+      filesChanged: msg.filesChanged || [],
+      createdAt
+    };
+  }
+
+  listByMission(missionId: string, limit: number = 100): ChatMessage[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM chat_messages
+      WHERE mission_id = ?
+      ORDER BY created_at ASC
+      LIMIT ?;
+    `).all(missionId, limit);
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      missionId: String(r.mission_id),
+      taskId: r.task_id ? String(r.task_id) : null,
+      sender: String(r.sender) as any,
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      content: String(r.content),
+      filesChanged: JSON.parse(String(r.files_changed || '[]')),
+      createdAt: Number(r.created_at)
+    }));
+  }
+
+  clearByMission(missionId: string): void {
+    this.db.prepare('DELETE FROM chat_messages WHERE mission_id = ?;').run(missionId);
+  }
+}
+

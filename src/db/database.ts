@@ -200,5 +200,28 @@ export class SQLiteDatabase implements IDatabase {
           .run(4, '004_project_sub_modules', Date.now());
       });
     }
+
+    // 6. Check migration v5 (Mission interactive chat history)
+    const v5Row = this.prepare('SELECT version FROM schema_migrations WHERE version = 5;').get();
+    if (!v5Row) {
+      this.transaction(() => {
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS chat_messages (
+              id TEXT PRIMARY KEY,
+              mission_id TEXT NOT NULL,
+              task_id TEXT,
+              sender TEXT NOT NULL,
+              agent_id TEXT,
+              content TEXT NOT NULL,
+              files_changed TEXT NOT NULL DEFAULT '[]',
+              created_at INTEGER NOT NULL,
+              FOREIGN KEY(mission_id) REFERENCES missions(id) ON DELETE CASCADE
+          );
+          CREATE INDEX IF NOT EXISTS idx_chat_mission ON chat_messages(mission_id, created_at);
+        `);
+        this.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);')
+          .run(5, '005_mission_chat_messages', Date.now());
+      });
+    }
   }
 }
