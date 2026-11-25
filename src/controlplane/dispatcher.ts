@@ -27,6 +27,26 @@ export class TaskDispatcher {
   }
 
   /**
+   * Determine whether an agent matches a task's role and specialization requirements.
+   * Database tasks (DATABASE_ENG) also match agents equipped with DATABASE_INSPECTION / DBeaver capabilities.
+   */
+  private isAgentEligibleForTask(agent: Agent, task: Task): boolean {
+    const specMatch = agent.specializations.includes(task.requiredSpecialization);
+    if (!specMatch) return false;
+
+    if (agent.role === task.requiredRole) return true;
+
+    if (
+      task.requiredRole === 'DATABASE_ENG' &&
+      (agent.capabilities.includes('DATABASE_INSPECTION') || agent.capabilities.includes('DBEAVER_DB_ACCESS'))
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
+  /**
    * PUSH DISPATCH: Control plane designates an agent to execute a task
    */
   pushTask(taskId: string, agentId: string, leaseDurationMs: number = 300_000): DispatchResult {
@@ -53,9 +73,7 @@ export class TaskDispatcher {
     }
 
     // Verify role & specialization match
-    const roleMatch = agent.role === task.requiredRole;
-    const specMatch = agent.specializations.includes(task.requiredSpecialization);
-    if (!roleMatch || !specMatch) {
+    if (!this.isAgentEligibleForTask(agent, task)) {
       return {
         success: false,
         error: `Agent ${agent.name} does not match required role (${task.requiredRole}) or specialization (${task.requiredSpecialization})`
@@ -107,11 +125,7 @@ export class TaskDispatcher {
     const readyTasks = this.taskRepo.list({ status: 'READY' });
 
     // Filter by agent's role and specializations
-    const eligibleTasks = readyTasks.filter((t) => {
-      const roleMatch = t.requiredRole === agent.role;
-      const specMatch = agent.specializations.includes(t.requiredSpecialization);
-      return roleMatch && specMatch;
-    });
+    const eligibleTasks = readyTasks.filter((t) => this.isAgentEligibleForTask(agent, t));
 
     if (eligibleTasks.length === 0) {
       return { success: false, error: 'No eligible tasks in READY state' };

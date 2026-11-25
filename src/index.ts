@@ -81,13 +81,13 @@ export async function bootstrapServer(customDbPath?: string, customPort?: number
       },
       {
         id: 'agent-cursor',
-        name: 'Cursor Native MCP Agent',
+        name: 'Cursor Native MCP & DBeaver Agent',
         provider: 'cursor',
         runtime: 'mcp',
         ideAssociation: 'cursor',
         role: 'FRONTEND_DEV',
-        specializations: ['REACT', 'TYPESCRIPT', 'NODEJS'],
-        capabilities: ['MCP_SERVER', 'WORKSPACE_ACCESS', 'TOOL_CALLS'],
+        specializations: ['REACT', 'TYPESCRIPT', 'NODEJS', 'SQL', 'POSTGRESQL', 'ORACLE', 'MONGODB', 'REDIS'],
+        capabilities: ['MCP_SERVER', 'WORKSPACE_ACCESS', 'TOOL_CALLS', 'DBEAVER_DB_ACCESS', 'DATABASE_INSPECTION', 'SQL_QUERY'],
         status: 'IDLE',
         permissionPolicy: 'READ_WRITE_ALLOWED',
         lastHeartbeat: Date.now()

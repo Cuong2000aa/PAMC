@@ -125,6 +125,21 @@ export class TechnicalPlanner {
   }
 
   /**
+   * Detect whether a mission requires database inspection or schema/query work
+   */
+  private detectDatabaseSpecialization(mission: Mission): TechnicalSpecialization | null {
+    const text = `${mission.title} ${mission.description} ${mission.acceptanceCriteria.join(' ')}`.toLowerCase();
+    if (text.includes('postgres')) return 'POSTGRESQL';
+    if (text.includes('oracle')) return 'ORACLE';
+    if (text.includes('mongo')) return 'MONGODB';
+    if (text.includes('redis')) return 'REDIS';
+    if (/\b(database|dbeaver|sql|schema|migration|mysql|sqlite|table|query)\b/.test(text) || text.includes('cơ sở dữ liệu')) {
+      return 'SQL';
+    }
+    return null;
+  }
+
+  /**
    * Deterministically decompose an engineering mission into an ordered DAG of tasks
    */
   decomposeMission(params: {
@@ -135,6 +150,7 @@ export class TechnicalPlanner {
     const primarySpec = repoProfile.languages.includes('TYPESCRIPT')
       ? 'TYPESCRIPT'
       : repoProfile.languages[0] || 'SYSTEMS';
+    const dbSpec = this.detectDatabaseSpecialization(mission);
 
     const tasks: PlannedTaskDefinition[] = [];
 
@@ -156,7 +172,28 @@ export class TechnicalPlanner {
       dependencyIndices: []
     });
 
+    let implDependencies = [0];
+    if (dbSpec) {
+      tasks.push({
+        title: `[Phase 1b Database] Inspect schema & DB state via Cursor/DBeaver for ${mission.title}`,
+        description: `Use Cursor's DBeaver / database connection to inspect live tables, columns, indexes, and constraints relevant to: ${mission.description}`,
+        requiredRole: 'DATABASE_ENG',
+        requiredSpecialization: dbSpec,
+        priority: mission.priority,
+        riskLevel: 'LOW',
+        acceptanceCriteria: [
+          'Inspect target database schema and relationships via DBeaver/DB tools',
+          'Provide exact column/constraint findings for implementation phase'
+        ],
+        filesAffected: ['migrations/', 'prisma/', 'src/db/'],
+        scopePolicy: 'OPEN_WORKSPACE',
+        dependencyIndices: [0]
+      });
+      implDependencies = [1];
+    }
+
     // Phase 2: Implementation Task(s)
+    const implIdx = tasks.length;
     tasks.push({
       title: `[Phase 2 Implementation] ${mission.title}`,
       description: `Implement verified changes satisfying acceptance criteria:\n${mission.acceptanceCriteria.map((c) => `- ${c}`).join('\n')}`,
@@ -169,10 +206,11 @@ export class TechnicalPlanner {
         : ['Implement core functionality', 'Pass lint and compilation checks'],
       filesAffected: ['src/', 'lib/'],
       scopePolicy: 'STRICT_ALLOWLIST',
-      dependencyIndices: [0] // Depends on Phase 1
+      dependencyIndices: implDependencies
     });
 
     // Phase 3: Independent QA & Test Verification
+    const qaIdx = tasks.length;
     tasks.push({
       title: `[Phase 3 Verification] Independent test suite and quality gates for ${mission.title}`,
       description: 'Implement automated test cases, execute deterministic unit/integration suites, and verify secret scan passes.',
@@ -187,7 +225,7 @@ export class TechnicalPlanner {
       ],
       filesAffected: ['tests/', 'test/'],
       scopePolicy: 'STRICT_ALLOWLIST',
-      dependencyIndices: [1] // Depends on Phase 2
+      dependencyIndices: [implIdx]
     });
 
     // Phase 4: Delivery, Review & Git Signoff
@@ -205,7 +243,7 @@ export class TechnicalPlanner {
       ],
       filesAffected: [],
       scopePolicy: 'OPEN_WORKSPACE',
-      dependencyIndices: [2] // Depends on Phase 3
+      dependencyIndices: [qaIdx]
     });
 
     return tasks;

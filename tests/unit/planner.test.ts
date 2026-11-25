@@ -103,4 +103,38 @@ describe('Unit Test: TechnicalPlanner Stack Profiling & DAG Generation', () => {
     assert.equal(plannedTasks[3].requiredRole, 'TECH_LEAD');
     assert.deepEqual(plannedTasks[3].dependencyIndices, [2], 'Phase 4 depends on Phase 3');
   });
+
+  test('decomposeMission adds Phase 1b Database task for DB/DBeaver missions', async () => {
+    const profile = await planner.analyzeRepository(testRepoDir);
+
+    const dbMission: Mission = {
+      id: 'mission-db-test',
+      projectId: 'proj-123',
+      title: 'Inspect PostgreSQL schema via DBeaver and add orders table',
+      description: 'Use database schema from DBeaver to add orders migration',
+      status: 'DRAFT',
+      priority: 'HIGH',
+      riskLevel: 'MEDIUM',
+      acceptanceCriteria: ['Verify orders schema'],
+      plannedTaskIds: [],
+      gitBranch: 'feature/orders-db',
+      deliveryUrl: null,
+      prNumber: null,
+      context: {},
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+
+    const plannedTasks = planner.decomposeMission({
+      mission: dbMission,
+      repoProfile: profile
+    });
+
+    assert.equal(plannedTasks.length, 5, 'Must include Phase 1b Database inspection task');
+    assert.ok(plannedTasks[1].title.includes('Phase 1b Database'));
+    assert.equal(plannedTasks[1].requiredRole, 'DATABASE_ENG');
+    assert.equal(plannedTasks[1].requiredSpecialization, 'POSTGRESQL');
+    assert.deepEqual(plannedTasks[1].dependencyIndices, [0]);
+    assert.deepEqual(plannedTasks[2].dependencyIndices, [1], 'Implementation depends on DB inspection');
+  });
 });
