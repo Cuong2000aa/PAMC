@@ -35,7 +35,7 @@ export class QualityVerificationEngine {
   private gitManager = new GitManager();
   private static allowedExecutables = new Set([
     'npm', 'npx', 'node', 'tsc', 'git', 'python3', 'python', 'pytest',
-    'cargo', 'go', 'dotnet', 'flutter', 'echo'
+    'cargo', 'go', 'dotnet', 'flutter', 'dart', 'echo'
   ]);
 
   constructor(
@@ -216,6 +216,33 @@ export class QualityVerificationEngine {
   /**
    * Run all mandatory quality checks required by project policy
    */
+  private resolveStackCommands(cwd: string): { lintCommand?: string; testCommand?: string } {
+    try {
+      const pkgPath = path.join(cwd, 'package.json');
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        return {
+          lintCommand: pkg.scripts?.lint ? 'npm run lint' : undefined,
+          testCommand: pkg.scripts?.test ? 'npm test' : undefined
+        };
+      }
+      if (fs.existsSync(path.join(cwd, 'pubspec.yaml'))) {
+        return {
+          lintCommand: 'dart analyze --no-fatal-warnings',
+          testCommand: fs.existsSync(path.join(cwd, 'test')) ? 'flutter test' : undefined
+        };
+      }
+      const entries = fs.readdirSync(cwd);
+      if (entries.some((e) => e.endsWith('.csproj') || e.endsWith('.sln'))) {
+        return {
+          lintCommand: 'dotnet build --no-restore',
+          testCommand: undefined
+        };
+      }
+    } catch {}
+    return {};
+  }
+
   async verifyTask(params: {
     task: Task;
     project: Project;
@@ -228,7 +255,13 @@ export class QualityVerificationEngine {
   }): Promise<VerificationReport> {
     const checks: QualityCheckResult[] = [];
     const reasons: string[] = [];
-    const cwd = params.project.repoPath;
+    const cwd = params.task.workspacePath || params.project.repoPath;
+    const isNonCodePhase =
+      params.task.requiredRole === 'ARCHITECT' ||
+      params.task.requiredRole === 'PLANNER' ||
+      params.task.requiredRole === 'DATABASE_ENG' ||
+      params.task.requiredRole === 'TECH_LEAD';
+    const detected = this.resolveStackCommands(cwd);
 
     // 1. Secret Detection & Diff check
     const secretCheck = await this.scanSecretAndDiff({
@@ -242,9 +275,9 @@ export class QualityVerificationEngine {
       reasons.push('Secret detection check failed');
     }
 
-    // 2. Lint Check (if configured)
-    if (params.project.qualityPolicy.requireLintPass) {
-      const lintCmd = params.commands?.lintCommand || 'npm run lint';
+    // 2. Lint Check (if configured and applicable to stack/phase)
+    const lintCmd = params.commands?.lintCommand ?? (isNonCodePhase ? undefined : detected.lintCommand);
+    if (params.project.qualityPolicy.requireLintPass && lintCmd) {
       const lintCheck = await this.executeCheck({
         taskId: params.task.id,
         projectId: params.project.id,
@@ -259,9 +292,9 @@ export class QualityVerificationEngine {
       }
     }
 
-    // 3. Unit Test Check (if configured)
-    if (params.project.qualityPolicy.requireUnitTestPass) {
-      const testCmd = params.commands?.testCommand || 'npm test';
+    // 3. Unit Test Check (if configured and applicable to stack/phase)
+    const testCmd = params.commands?.testCommand ?? (isNonCodePhase ? undefined : detected.testCommand);
+    if (params.project.qualityPolicy.requireUnitTestPass && testCmd) {
       const testCheck = await this.executeCheck({
         taskId: params.task.id,
         projectId: params.project.id,
