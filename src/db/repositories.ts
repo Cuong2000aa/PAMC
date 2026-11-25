@@ -264,6 +264,10 @@ export class TaskRepository {
     if (updates.workspacePath !== undefined) { sql += ', workspace_path = ?'; params.push(updates.workspacePath); }
     if (updates.dependencies !== undefined) { sql += ', dependencies = ?'; params.push(JSON.stringify(updates.dependencies)); }
     if (updates.acceptanceCriteria !== undefined) { sql += ', acceptance_criteria = ?'; params.push(JSON.stringify(updates.acceptanceCriteria)); }
+    if (updates.startedAt !== undefined) { sql += ', started_at = ?'; params.push(updates.startedAt); }
+    if (updates.completedAt !== undefined) { sql += ', completed_at = ?'; params.push(updates.completedAt); }
+    if (updates.tokensUsed !== undefined) { sql += ', tokens_used = ?'; params.push(updates.tokensUsed); }
+    if (updates.costUsd !== undefined) { sql += ', cost_usd = ?'; params.push(updates.costUsd); }
     sql += ' WHERE id = ?;';
     params.push(taskId);
     const result = this.db.prepare(sql).run(...params);
@@ -329,6 +333,10 @@ export class TaskRepository {
       workspacePath: row.workspace_path ? String(row.workspace_path) : null,
       executionLogs: JSON.parse(String(row.execution_logs || '[]')),
       resolutionSummary: row.resolution_summary ? String(row.resolution_summary) : null,
+      startedAt: row.started_at ? Number(row.started_at) : null,
+      completedAt: row.completed_at ? Number(row.completed_at) : null,
+      tokensUsed: row.tokens_used !== undefined && row.tokens_used !== null ? Number(row.tokens_used) : 0,
+      costUsd: row.cost_usd !== undefined && row.cost_usd !== null ? Number(row.cost_usd) : 0,
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at)
     };

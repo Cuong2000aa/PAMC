@@ -169,5 +169,24 @@ export class SQLiteDatabase implements IDatabase {
           .run(2, '002_missions_and_task_scopes', Date.now());
       });
     }
+
+    // 4. Check migration v3 (Task timing & token/cost telemetry)
+    const v3Row = this.prepare('SELECT version FROM schema_migrations WHERE version = 3;').get();
+    if (!v3Row) {
+      this.transaction(() => {
+        for (const ddl of [
+          'ALTER TABLE tasks ADD COLUMN started_at INTEGER;',
+          'ALTER TABLE tasks ADD COLUMN completed_at INTEGER;',
+          'ALTER TABLE tasks ADD COLUMN tokens_used INTEGER DEFAULT 0;',
+          'ALTER TABLE tasks ADD COLUMN cost_usd REAL DEFAULT 0;'
+        ]) {
+          try {
+            this.db.exec(ddl);
+          } catch {}
+        }
+        this.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);')
+          .run(3, '003_task_telemetry_and_cost', Date.now());
+      });
+    }
   }
 }

@@ -582,17 +582,81 @@
       `;
     }
 
-    // MISSIONS & PLANNING SCREEN
-    function renderMissions(c) {
+    // MISSIONS & PLANNING SCREEN (Pipeline Đội Bot)
+    function formatDurationVi(ms) {
+      if (!ms || ms <= 0) return '0s';
+      const totalSec = Math.max(1, Math.round(ms / 1000));
+      const h = Math.floor(totalSec / 3600);
+      const m = Math.floor((totalSec % 3600) / 60);
+      const s = totalSec % 60;
+      if (h > 0) return `${h}g ${m}ph`;
+      if (m > 0) return `${m}ph ${s}s`;
+      return `${s}s`;
+    }
+
+    function shortStepLabel(title) {
+      if (title.includes('Phase 1b Database')) return 'Database';
+      if (title.includes('Phase 1 Architecture')) return 'Plan';
+      if (title.includes('Phase 2 Implementation')) return 'Code';
+      if (title.includes('Phase 3 Verification')) return 'Review / QA';
+      if (title.includes('Phase 4 Delivery')) return 'Push + MR';
+      return title.slice(0, 18);
+    }
+
+    function shortStatusVi(status) {
+      const map = {
+        DONE: 'xong',
+        DELIVERED: 'xong',
+        APPROVED: 'xong',
+        RUNNING: 'đang chạy',
+        IN_PROGRESS: 'đang chạy',
+        VERIFYING: 'kiểm tra',
+        REVIEWING: 'review',
+        WAITING_FOR_HUMAN: 'chờ duyệt',
+        READY: 'sẵn sàng',
+        BACKLOG: 'chờ',
+        FAILED: 'lỗi'
+      };
+      return map[status] || status.toLowerCase();
+    }
+
+    function setMissionTab(tab) {
+      state.missionTab = tab;
+      renderMissions(document.getElementById('screen-container'));
+    }
+
+    function selectMissionView(missionId) {
+      state.selectedMissionId = missionId;
+      state.missionTab = 'board';
+      renderMissions(document.getElementById('screen-container'));
+    }
+
+    async function openClarifyModal(taskId) {
+      const question = prompt('Nhập câu hỏi cần làm rõ cho task này (VD: Xác nhận schema bảng orders):');
+      if (!question || !question.trim()) return;
+      const answer = prompt('Nhập câu trả lời / hướng xử lý (để trống nếu đang chờ trả lời):') || '';
+      await api(`/api/tasks/${taskId}/clarify`, {
+        method: 'POST',
+        body: JSON.stringify({ question: question.trim(), answer: answer.trim(), actor: 'TechLead' })
+      });
+      refreshData();
+    }
+
+    async function renderMissions(c) {
+      const activeTab = state.missionTab || 'board';
+      const pendingGates = state.tasks.filter(t => t.status === 'WAITING_FOR_HUMAN');
+
       c.innerHTML = `
         <div class="flex items-center justify-between">
           <div>
-            <h1 class="text-xl font-bold text-white">Missions & Technical Planning</h1>
-            <p class="text-xs text-slate-400 mt-1">Multi-agent autonomous engineering missions, automatic technical decomposition (DAG), and review delivery</p>
+            <h1 class="text-xl font-bold text-white flex items-center gap-2">
+              Mission Control <span class="text-xs font-normal text-slate-400">— pipeline đội bot</span>
+            </h1>
+            <p class="text-xs text-slate-400 mt-0.5">Điều phối đa agent, sơ đồ DAG, dải thời gian thực thi, cổng chờ &amp; chi phí</p>
           </div>
-          <div class="flex items-center gap-3">
+          <div class="flex items-center gap-2">
             <button onclick="refreshData()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 font-medium flex items-center gap-2">
-              <i class="fa-solid fa-rotate"></i> Refresh
+              <i class="fa-solid fa-rotate"></i> Làm mới
             </button>
             <button onclick="openCreateMissionModal()" class="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium flex items-center gap-2 shadow-lg shadow-brand-500/20">
               <i class="fa-solid fa-plus"></i> New Mission
@@ -600,134 +664,27 @@
           </div>
         </div>
 
-        ${state.missions.length === 0 ? `
-          <div class="p-8 rounded-xl bg-slate-900 border border-slate-800 text-center space-y-3">
-            <div class="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center mx-auto text-amber-400 text-xl">
-              <i class="fa-solid fa-flag-checkered"></i>
-            </div>
-            <h3 class="font-bold text-white text-sm">No Missions Configured</h3>
-            <p class="text-xs text-slate-400 max-w-md mx-auto">Create an autonomous engineering mission to trigger repository profiling, technical task decomposition, agent assignment, and quality-gated delivery.</p>
-            <button onclick="openCreateMissionModal()" class="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs font-medium text-white inline-flex items-center gap-2">
-              <i class="fa-solid fa-plus"></i> Launch First Mission
-            </button>
-          </div>
-        ` : `
-          <div class="space-y-6">
-            ${state.missions.map(m => {
-              const missionTasks = state.tasks.filter(t => t.missionId === m.id);
-              const project = state.projects.find(p => p.id === m.projectId);
-              return `
-                <div class="p-6 rounded-xl bg-slate-900 border border-slate-800 space-y-5">
-                  <div class="flex items-start justify-between">
-                    <div>
-                      <div class="flex items-center gap-3">
-                        <span class="text-lg font-bold text-white">${m.title}</span>
-                        <span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium ${getStatusBadge(m.status)}">${m.status}</span>
-                        <span class="text-xs font-mono text-slate-400 px-2 py-0.5 rounded bg-slate-800 border border-slate-700">branch: ${m.targetBranch}</span>
-                      </div>
-                      <p class="text-xs text-slate-400 mt-1">${m.description || 'No description provided.'}</p>
-                      <div class="text-[10px] text-slate-500 font-mono mt-1">Project: ${project ? project.name : m.projectId} &bull; ID: ${m.id}</div>
-                    </div>
-                    <div class="flex items-center gap-2">
-                      ${m.status === 'DRAFT' ? `
-                        <button onclick="triggerPlanMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium flex items-center gap-1.5">
-                          <i class="fa-solid fa-sitemap"></i> Decompose & Plan
-                        </button>
-                      ` : ''}
-                      ${(m.status === 'RUNNING' || m.status === 'DRAFT' || m.status === 'PLANNED') ? `
-                        <button onclick="triggerRunMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white font-medium flex items-center gap-1.5 shadow-lg shadow-emerald-500/20">
-                          <i class="fa-solid fa-play"></i> Run Autonomous Mission
-                        </button>
-                      ` : ''}
-                      ${m.status === 'WAITING_APPROVAL' ? `
-                        <span class="px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-mono flex items-center gap-1.5 animate-pulse">
-                          <i class="fa-solid fa-circle-exclamation"></i> Awaiting Human Signoff
-                        </span>
-                      ` : ''}
-                      <button onclick="triggerSyncMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 border border-slate-700 font-medium flex items-center gap-1.5">
-                        <i class="fa-solid fa-rotate"></i> Sync DAG
-                      </button>
-                      ${m.status !== 'DELIVERED' && m.status !== 'COMPLETED' ? `
-                        <button onclick="triggerDeliverMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs text-white font-medium flex items-center gap-1.5">
-                          <i class="fa-solid fa-code-pull-request"></i> Deliver (PR)
-                        </button>
-                      ` : `
-                        <span class="px-3 py-1 rounded-lg bg-emerald-500/20 text-emerald-400 text-xs font-mono border border-emerald-500/30">
-                          <i class="fa-solid fa-check-double"></i> DELIVERED
-                        </span>
-                      `}
-                    </div>
-                  </div>
+        <!-- 4 Tabs: Bảng | Cổng chờ | Chi phí | Đội hình -->
+        <div class="flex items-center gap-1 border-b border-slate-800 pb-2 text-xs">
+          <button onclick="setMissionTab('board')" class="px-3 py-1.5 rounded-lg font-medium transition ${activeTab === 'board' ? 'bg-slate-800 text-white border border-slate-700' : 'text-slate-400 hover:text-white'}">
+            Bảng (${state.missions.length})
+          </button>
+          <button onclick="setMissionTab('gates')" class="px-3 py-1.5 rounded-lg font-medium transition flex items-center gap-1.5 ${activeTab === 'gates' ? 'bg-slate-800 text-white border border-slate-700' : 'text-slate-400 hover:text-white'}">
+            Cổng chờ
+            ${pendingGates.length > 0 ? `<span class="px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-mono">${pendingGates.length}</span>` : ''}
+          </button>
+          <button onclick="setMissionTab('costs')" class="px-3 py-1.5 rounded-lg font-medium transition ${activeTab === 'costs' ? 'bg-slate-800 text-white border border-slate-700' : 'text-slate-400 hover:text-white'}">
+            Chi phí
+          </button>
+          <button onclick="setMissionTab('team')" class="px-3 py-1.5 rounded-lg font-medium transition ${activeTab === 'team' ? 'bg-slate-800 text-white border border-slate-700' : 'text-slate-400 hover:text-white'}">
+            Đội hình (${state.agents.length})
+          </button>
+        </div>
 
-                  <!-- Task DAG Visualizer -->
-                  <div class="space-y-3 pt-3 border-t border-slate-800">
-                    <div class="flex items-center justify-between">
-                      <h4 class="text-xs font-bold uppercase tracking-wider text-slate-300 font-mono flex items-center gap-2">
-                        <i class="fa-solid fa-network-wired text-brand-400"></i> Execution Task DAG (${missionTasks.length} tasks)
-                      </h4>
-                      <div class="text-[10px] text-slate-500 font-mono">Sequential & Parallel Stage Scheduling</div>
-                    </div>
-
-                    ${missionTasks.length === 0 ? `
-                      <div class="p-4 rounded-lg bg-slate-800/40 border border-slate-700/50 text-center text-xs text-slate-400">
-                        Task DAG not yet generated. Click "Decompose & Plan" to run the technical repository profiler and build execution DAG.
-                      </div>
-                    ` : `
-                      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        ${missionTasks.map((t, idx) => `
-                          <div class="p-4 rounded-lg bg-slate-800/60 border border-slate-700/60 hover:border-brand-500/40 transition space-y-2.5">
-                            <div class="flex items-start justify-between gap-2">
-                              <div>
-                                <span class="text-[10px] font-mono text-slate-400">#${idx + 1} &bull; ${t.requiredRole}</span>
-                                <div class="font-medium text-xs text-white leading-snug mt-0.5">${t.title}</div>
-                              </div>
-                              <span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium ${getStatusBadge(t.status)}">${t.status}</span>
-                            </div>
-
-                            <div class="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
-                              <span class="px-1.5 py-0.5 rounded bg-slate-700 text-slate-300">${t.requiredSpecialization}</span>
-                              <span class="px-1.5 py-0.5 rounded ${t.riskLevel === 'CRITICAL' ? 'bg-rose-500/20 text-rose-400' : t.riskLevel === 'HIGH' ? 'bg-orange-500/20 text-orange-400' : t.riskLevel === 'MEDIUM' ? 'bg-amber-500/20 text-amber-400' : 'bg-emerald-500/20 text-emerald-400'}">Risk: ${t.riskLevel}</span>
-                              ${t.assignedAgentId ? `<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300">Agent: ${t.assignedAgentId}</span>` : '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-500">Unassigned</span>'}
-                            </div>
-
-                            ${t.dependencies && t.dependencies.length > 0 ? `
-                              <div class="text-[10px] font-mono text-slate-400">
-                                <span class="text-slate-500">Depends on:</span> ${t.dependencies.join(', ')}
-                              </div>
-                            ` : ''}
-
-                            ${t.filesAllowed && t.filesAllowed.length > 0 ? `
-                              <div class="text-[10px] font-mono text-slate-400 truncate">
-                                <span class="text-slate-500">Allowed Scope:</span> ${t.filesAllowed.join(', ')}
-                              </div>
-                            ` : ''}
-
-                            <div class="pt-2 border-t border-slate-700/50 flex items-center justify-between text-[11px]">
-                              <button onclick="showTaskDetailModal('${t.id}')" class="text-brand-400 hover:underline">View Spec</button>
-                              ${t.status === 'WAITING_FOR_HUMAN' ? `
-                                <button onclick="triggerApproveTask('${t.id}')" class="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-[10px] text-slate-950 font-bold flex items-center gap-1 shadow animate-pulse">
-                                  <i class="fa-solid fa-user-check"></i> Sign Off & Resume
-                                </button>
-                              ` : ''}
-                              ${(t.status === 'VERIFYING' || t.status === 'REVIEW' || t.status === 'IN_PROGRESS') ? `
-                                <button onclick="triggerReviewEvaluate('${t.id}')" class="px-2 py-1 rounded bg-purple-600 hover:bg-purple-500 text-[10px] text-white flex items-center gap-1">
-                                  <i class="fa-solid fa-magnifying-glass-check"></i> Evaluate Review
-                                </button>
-                              ` : ''}
-                            </div>
-                          </div>
-                        `).join('')}
-                      </div>
-                    `}
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
-        `}
+        <div id="mission-tab-body" class="space-y-5"></div>
 
         <!-- Live Agent Execution Terminal & Stream Console -->
-        <div class="mt-6 p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
+        <div class="mt-4 p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
           <div class="flex items-center justify-between">
             <h4 class="text-xs font-bold uppercase tracking-wider text-slate-300 font-mono flex items-center gap-2">
               <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
@@ -735,9 +692,340 @@
             </h4>
             <button onclick="clearLiveLogs()" class="text-[10px] text-slate-500 hover:text-slate-300 font-mono px-2 py-0.5 rounded bg-slate-800 border border-slate-700">Clear</button>
           </div>
-          <div id="live-stream-terminal" class="h-44 overflow-y-auto p-3 rounded-lg bg-black/60 border border-slate-800 font-mono text-[11px] text-emerald-400 space-y-1">
+          <div id="live-stream-terminal" class="h-36 overflow-y-auto p-3 rounded-lg bg-black/60 border border-slate-800 font-mono text-[11px] text-emerald-400 space-y-1">
             <div class="text-slate-500">// Real-time agent process logs and reasoning will stream here...</div>
           </div>
+        </div>
+      `;
+
+      const bodyEl = document.getElementById('mission-tab-body');
+      if (!bodyEl) return;
+
+      // TAB 2: CỔNG CHỜ
+      if (activeTab === 'gates') {
+        if (pendingGates.length === 0) {
+          bodyEl.innerHTML = `
+            <div class="p-8 rounded-xl bg-slate-900 border border-slate-800 text-center text-xs text-slate-400">
+              Không có task nào đang chờ duyệt thủ công.
+            </div>
+          `;
+          return;
+        }
+        bodyEl.innerHTML = pendingGates.map(t => {
+          const m = state.missions.find(x => x.id === t.missionId);
+          return `
+            <div class="p-4 rounded-xl bg-slate-900 border border-amber-500/40 flex items-center justify-between gap-4">
+              <div class="space-y-1">
+                <div class="text-[10px] font-mono text-amber-400">${m ? m.title : 'Standalone Task'} &bull; ${t.requiredRole}</div>
+                <div class="font-bold text-sm text-white">${t.title}</div>
+                <div class="text-xs text-slate-400">${t.resolutionSummary || 'Yêu cầu xác nhận thủ công trước khi tiếp tục.'}</div>
+              </div>
+              <button onclick="triggerApproveTask('${t.id}')" class="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 shrink-0">
+                <i class="fa-solid fa-user-check"></i> Duyệt &amp; Chạy tiếp
+              </button>
+            </div>
+          `;
+        }).join('');
+        return;
+      }
+
+      // TAB 3: CHI PHÍ
+      if (activeTab === 'costs') {
+        bodyEl.innerHTML = '<div class="text-xs text-slate-400 font-mono p-4">Đang tải thống kê chi phí &amp; token...</div>';
+        try {
+          const metrics = await api('/api/metrics/costs');
+          bodyEl.innerHTML = `
+            <div class="grid grid-cols-2 gap-4">
+              <div class="p-4 rounded-xl bg-slate-900 border border-slate-800">
+                <div class="text-[11px] text-slate-400 font-mono">Tổng Token đã dùng</div>
+                <div class="text-2xl font-bold text-white mt-1 font-mono">${(metrics.totalTokens || 0).toLocaleString()}</div>
+              </div>
+              <div class="p-4 rounded-xl bg-slate-900 border border-slate-800">
+                <div class="text-[11px] text-slate-400 font-mono">Tổng Chi phí ước tính (USD)</div>
+                <div class="text-2xl font-bold text-emerald-400 mt-1 font-mono">$${Number(metrics.totalCostUsd || 0).toFixed(4)}</div>
+              </div>
+            </div>
+            <div class="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+              <h3 class="text-xs font-bold text-slate-300 uppercase font-mono">Chi phí theo Mission</h3>
+              <div class="overflow-x-auto">
+                <table class="w-full text-xs text-left">
+                  <thead class="text-slate-400 border-b border-slate-800 font-mono">
+                    <tr><th class="py-2">Mission</th><th class="py-2">Trạng thái</th><th class="py-2">Tasks</th><th class="py-2">Tokens</th><th class="py-2">Chi phí</th><th class="py-2">Thời lượng</th></tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-800/60">
+                    ${(metrics.byMission || []).map(m => `
+                      <tr>
+                        <td class="py-2 text-white font-medium">${m.title}</td>
+                        <td class="py-2 font-mono text-[11px] text-slate-300">${m.status}</td>
+                        <td class="py-2 font-mono">${m.taskCount}</td>
+                        <td class="py-2 font-mono">${m.tokensUsed.toLocaleString()}</td>
+                        <td class="py-2 font-mono text-emerald-400">$${m.costUsd.toFixed(4)}</td>
+                        <td class="py-2 font-mono text-slate-400">${formatDurationVi(m.totalDurationMs)}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+              <h3 class="text-xs font-bold text-slate-300 uppercase font-mono">Chi phí theo Bot</h3>
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                ${(metrics.byAgent || []).map(a => `
+                  <div class="p-3 rounded-lg bg-slate-800/60 border border-slate-700/60 space-y-1">
+                    <div class="font-bold text-xs text-white">${a.name}</div>
+                    <div class="text-[10px] font-mono text-slate-400">${a.provider} &bull; ${a.role}</div>
+                    <div class="text-xs font-mono text-emerald-400 pt-1">$${a.costUsd.toFixed(4)} <span class="text-slate-400">(${a.tokensUsed.toLocaleString()} tok, ${a.tasksCompleted} xong)</span></div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        } catch (err) {
+          bodyEl.innerHTML = `<div class="text-xs text-rose-400 p-4">Lỗi tải chi phí: ${err.message}</div>`;
+        }
+        return;
+      }
+
+      // TAB 4: ĐỘI HÌNH
+      if (activeTab === 'team') {
+        bodyEl.innerHTML = `
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            ${state.agents.map(a => `
+              <div class="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+                <div class="flex items-center justify-between">
+                  <span class="font-bold text-sm text-white">${a.name}</span>
+                  <span class="px-2 py-0.5 rounded text-[10px] font-mono ${a.status === 'BUSY' ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-400'}">${a.status}</span>
+                </div>
+                <div class="text-xs font-mono text-slate-400">Provider: <span class="text-slate-200">${a.provider}</span> &bull; Role: <span class="text-brand-300">${a.role}</span></div>
+                <div class="flex flex-wrap gap-1">
+                  ${(a.specializations || []).map(s => `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-mono">${s}</span>`).join('')}
+                </div>
+                <div class="flex flex-wrap gap-1 pt-1 border-t border-slate-800">
+                  ${(a.capabilities || []).map(cap => `<span class="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-300 text-[10px] font-mono">${cap}</span>`).join('')}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+        return;
+      }
+
+      // TAB 1: BẢNG (List or Selected Mission Pipeline Detail)
+      if (state.missions.length === 0) {
+        bodyEl.innerHTML = `
+          <div class="p-8 rounded-xl bg-slate-900 border border-slate-800 text-center space-y-3">
+            <div class="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center mx-auto text-amber-400 text-xl">
+              <i class="fa-solid fa-flag-checkered"></i>
+            </div>
+            <h3 class="font-bold text-white text-sm">Chưa có Mission nào</h3>
+            <p class="text-xs text-slate-400 max-w-md mx-auto">Tạo một Mission để PAMC phân tích repo, tách pipeline DAG và điều phối Antigravity + Cursor.</p>
+            <button onclick="openCreateMissionModal()" class="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs font-medium text-white inline-flex items-center gap-2">
+              <i class="fa-solid fa-plus"></i> Tạo Mission đầu tiên
+            </button>
+          </div>
+        `;
+        return;
+      }
+
+      const selectedMission = state.selectedMissionId
+        ? state.missions.find(m => m.id === state.selectedMissionId)
+        : (state.missions.length === 1 ? state.missions[0] : null);
+
+      if (!selectedMission) {
+        bodyEl.innerHTML = `
+          <div class="space-y-3">
+            ${state.missions.map(m => {
+              const mTasks = state.tasks.filter(t => t.missionId === m.id);
+              const doneCount = mTasks.filter(t => t.status === 'DONE').length;
+              const proj = state.projects.find(p => p.id === m.projectId);
+              return `
+                <div onclick="selectMissionView('${m.id}')" class="p-4 rounded-xl bg-slate-900 border border-slate-800 hover:border-brand-500/50 cursor-pointer transition flex items-center justify-between gap-4">
+                  <div class="space-y-1 min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span class="font-bold text-sm text-white truncate">${m.title}</span>
+                      <span class="px-2 py-0.5 rounded text-[10px] font-mono ${getStatusBadge(m.status)}">${m.status}</span>
+                    </div>
+                    <div class="text-[11px] font-mono text-slate-400">${proj ? proj.name : m.projectId} &bull; ${m.gitBranch || 'main'} &bull; ${doneCount}/${mTasks.length} bước xong</div>
+                  </div>
+                  <span class="text-xs text-brand-400 font-mono shrink-0">Xem Pipeline &rarr;</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+        return;
+      }
+
+      const m = selectedMission;
+      const missionTasks = state.tasks.filter(t => t.missionId === m.id);
+      const project = state.projects.find(p => p.id === m.projectId);
+      const clarifications = [];
+      missionTasks.forEach(t => {
+        (t.executionLogs || []).forEach(l => {
+          if (l.metadata && l.metadata.type === 'CLARIFICATION') {
+            clarifications.push({ taskId: t.id, ...l.metadata });
+          }
+        });
+      });
+
+      // Gantt timing computation
+      const startedVals = missionTasks.map(t => t.startedAt || t.createdAt).filter(Boolean);
+      const endedVals = missionTasks.map(t => t.completedAt || t.updatedAt || t.createdAt).filter(Boolean);
+      const minTs = startedVals.length ? Math.min(...startedVals) : Date.now();
+      const maxTs = endedVals.length ? Math.max(...endedVals, minTs + 1000) : minTs + 1000;
+      const spanMs = Math.max(1000, maxTs - minTs);
+
+      // Extract latest auto-review & MR summary
+      const latestReviewLog = missionTasks
+        .flatMap(t => (t.executionLogs || []).map(l => ({ taskTitle: t.title, ...l })))
+        .filter(l => l.metadata && l.metadata.type === 'AUTO_REVIEW')
+        .pop();
+
+      bodyEl.innerHTML = `
+        <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-5">
+          <!-- Mission Header -->
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="space-y-1">
+              <div class="flex items-center gap-2.5 flex-wrap">
+                ${state.missions.length > 1 ? `
+                  <button onclick="selectMissionView(null)" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 border border-slate-700">&larr; Bảng</button>
+                ` : ''}
+                <span class="text-base font-bold text-white">${m.title}</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium ${getStatusBadge(m.status)}">${m.status}</span>
+              </div>
+              <div class="text-[11px] font-mono text-slate-400">
+                ${project ? project.name : m.projectId} &middot; ${m.gitBranch || 'main'}
+                ${m.deliveryUrl ? ` &middot; <a href="${m.deliveryUrl}" target="_blank" class="text-brand-400 hover:underline">MR/PR #${m.prNumber || ''}</a>` : ''}
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              ${m.status === 'DRAFT' ? `
+                <button onclick="triggerPlanMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium flex items-center gap-1.5">
+                  <i class="fa-solid fa-sitemap"></i> Decompose &amp; Plan
+                </button>
+              ` : ''}
+              ${(m.status === 'RUNNING' || m.status === 'DRAFT' || m.status === 'PLANNED') ? `
+                <button onclick="triggerRunMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white font-medium flex items-center gap-1.5">
+                  <i class="fa-solid fa-play"></i> Run Autonomous Mission
+                </button>
+              ` : ''}
+              <button onclick="triggerSyncMission('${m.id}')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 border border-slate-700">
+                <i class="fa-solid fa-rotate"></i> Sync
+              </button>
+              ${m.status !== 'DELIVERED' && m.status !== 'COMPLETED' ? `
+                <button onclick="triggerDeliverMission('${m.id}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs text-white font-medium">
+                  <i class="fa-solid fa-code-pull-request"></i> Push + MR
+                </button>
+              ` : ''}
+            </div>
+          </div>
+
+          <!-- Horizontal Pipeline DAG with Arrows -->
+          ${missionTasks.length === 0 ? `
+            <div class="p-4 rounded-lg bg-slate-800/40 border border-slate-700/50 text-center text-xs text-slate-400">
+              Chưa có Pipeline DAG. Bấm <b>Decompose &amp; Plan</b> để phân rã các bước tự động.
+            </div>
+          ` : `
+            <div class="space-y-3">
+              <div class="flex items-center gap-2 overflow-x-auto pb-2">
+                ${missionTasks.map((t, idx) => {
+                  const agent = state.agents.find(a => a.id === t.assignedAgentId);
+                  const botLabel = agent ? agent.provider : (t.requiredRole === 'DATABASE_ENG' ? 'cursor' : 'auto');
+                  const isDone = t.status === 'DONE' || t.status === 'APPROVED';
+                  const isWait = t.status === 'WAITING_FOR_HUMAN';
+                  const isFail = t.status === 'FAILED';
+                  const borderCls = isDone ? 'border-emerald-500/40 bg-emerald-500/5' : isWait ? 'border-amber-500/50 bg-amber-500/10' : isFail ? 'border-rose-500/50 bg-rose-500/10' : 'border-slate-700 bg-slate-800/70';
+                  return `
+                    <div onclick="showTaskDetailModal('${t.id}')" class="min-w-[155px] p-2.5 rounded-lg border ${borderCls} hover:border-brand-400 cursor-pointer transition shrink-0 space-y-1.5">
+                      <div class="flex items-center justify-between gap-2 text-xs">
+                        <span class="font-bold text-white flex items-center gap-1.5">
+                          <span class="w-2 h-2 rounded-full ${isDone ? 'bg-emerald-400' : isWait ? 'bg-amber-400 animate-pulse' : isFail ? 'bg-rose-400' : 'bg-slate-400'}"></span>
+                          ${shortStepLabel(t.title)}
+                        </span>
+                        <button onclick="event.stopPropagation(); openClarifyModal('${t.id}')" title="Hỏi / Làm rõ bước này" class="text-[10px] text-slate-400 hover:text-amber-300">
+                          <i class="fa-regular fa-comment-dots"></i>
+                        </button>
+                      </div>
+                      <div class="flex items-center justify-between text-[10px] font-mono">
+                        <span class="px-1.5 py-0.5 rounded bg-slate-900 text-indigo-300 border border-slate-700">${botLabel}</span>
+                        <span class="${isDone ? 'text-emerald-400' : isWait ? 'text-amber-300' : 'text-slate-400'}">${shortStatusVi(t.status)}</span>
+                      </div>
+                    </div>
+                    ${idx < missionTasks.length - 1 ? '<div class="text-slate-500 text-sm shrink-0">&rarr;</div>' : ''}
+                  `;
+                }).join('')}
+              </div>
+
+              ${clarifications.length > 0 ? `
+                <div class="flex flex-wrap items-center gap-2 pl-3 border-l-2 border-amber-500/40">
+                  ${clarifications.map(cl => `
+                    <div class="px-2.5 py-1.5 rounded-lg bg-slate-800/80 border border-amber-500/30 text-[11px] space-y-0.5">
+                      <div class="font-bold text-amber-300">Làm rõ #${cl.round} (${cl.actor})</div>
+                      <div class="text-slate-300">${cl.question}${cl.answer ? ` &rarr; <span class="text-emerald-400">${cl.answer}</span>` : ''}</div>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
+            </div>
+
+            <!-- Dải thời gian (Execution Gantt Chart) -->
+            <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2.5">
+              <div class="text-xs font-bold text-slate-300 flex items-center justify-between">
+                <span><i class="fa-solid fa-clock text-cyan-400 mr-1.5"></i> Dải thời gian</span>
+                <span class="text-[10px] font-mono text-slate-500">Tổng dải: ${formatDurationVi(spanMs)}</span>
+              </div>
+              <div class="space-y-1.5">
+                ${missionTasks.map(t => {
+                  const s = t.startedAt || t.createdAt;
+                  const e = t.completedAt || (t.status === 'DONE' ? t.updatedAt : s);
+                  const dur = Math.max(0, e - s);
+                  const leftPct = Math.max(0, Math.min(92, ((s - minTs) / spanMs) * 100));
+                  const widthPct = dur > 0 ? Math.max(2, Math.min(100 - leftPct, (dur / spanMs) * 100)) : 2;
+                  const barColor = t.status === 'DONE' ? 'bg-emerald-500' : t.status === 'WAITING_FOR_HUMAN' ? 'bg-amber-400' : t.status === 'FAILED' ? 'bg-rose-500' : 'bg-slate-600';
+                  return `
+                    <div class="grid grid-cols-12 items-center gap-2 text-[11px]">
+                      <div class="col-span-3 truncate text-slate-300 font-medium">${shortStepLabel(t.title)}</div>
+                      <div class="col-span-7 h-2.5 rounded-full bg-slate-800 relative overflow-hidden">
+                        <div class="h-full rounded-full ${barColor}" style="margin-left:${leftPct}%; width:${widthPct}%"></div>
+                      </div>
+                      <div class="col-span-2 text-right font-mono text-slate-400">${dur > 0 ? formatDurationVi(dur) : shortStatusVi(t.status)}</div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            <!-- 3 Collapsible Panels: Plan | Tóm tắt trước MR | Auto-review gần nhất -->
+            <div class="space-y-2">
+              <details open class="rounded-xl bg-slate-950/60 border border-slate-800 p-3.5 text-xs">
+                <summary class="cursor-pointer font-bold text-slate-200 select-none">Plan &mdash; ${project ? project.repoPath : ''}</summary>
+                <div class="mt-3 space-y-2 text-slate-300 font-mono text-[11px] whitespace-pre-wrap border-t border-slate-800 pt-3">
+${m.description || 'Chưa có mô tả chi tiết.'}
+
+Acceptance Criteria:
+${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') || '- Đạt lint, typecheck và unit test'}
+                </div>
+              </details>
+
+              <details class="rounded-xl bg-slate-950/60 border border-slate-800 p-3.5 text-xs">
+                <summary class="cursor-pointer font-bold text-slate-200 select-none">Tóm tắt trước MR</summary>
+                <div class="mt-3 space-y-1.5 text-[11px] font-mono text-slate-300 border-t border-slate-800 pt-3">
+                  <div>Branch: <span class="text-brand-300">${m.gitBranch || 'main'}</span></div>
+                  <div>Tiến độ: <span class="text-emerald-400">${missionTasks.filter(t => t.status === 'DONE').length}/${missionTasks.length}</span> bước hoàn thành</div>
+                  <div>Files scope: ${Array.from(new Set(missionTasks.flatMap(t => t.filesAffected || []))).join(', ') || 'Workspace'}</div>
+                </div>
+              </details>
+
+              <details class="rounded-xl bg-slate-950/60 border border-slate-800 p-3.5 text-xs">
+                <summary class="cursor-pointer font-bold text-slate-200 select-none">Auto-review gần nhất</summary>
+                <div class="mt-3 text-[11px] font-mono text-slate-300 border-t border-slate-800 pt-3">
+                  ${latestReviewLog
+                    ? `<div><b>${latestReviewLog.taskTitle}</b>: ${latestReviewLog.message}</div><div class="text-slate-400 mt-1">Reasons: ${(latestReviewLog.metadata.reasons || []).join('; ') || 'Passed'}</div>`
+                    : '<div class="text-slate-500">Chưa có bản ghi Auto-review nào cho mission này.</div>'}
+                </div>
+              </details>
+            </div>
+          `}
         </div>
       `;
     }

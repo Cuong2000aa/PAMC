@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     workspace_path TEXT,
     execution_logs TEXT NOT NULL DEFAULT '[]',       -- JSON array
     resolution_summary TEXT,
+    started_at INTEGER,
+    completed_at INTEGER,
+    tokens_used INTEGER DEFAULT 0,
+    cost_usd REAL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,

@@ -143,6 +143,10 @@ export interface Task {
   workspacePath?: string | null;
   executionLogs: TaskLogEntry[];
   resolutionSummary?: string | null;
+  startedAt?: number | null;
+  completedAt?: number | null;
+  tokensUsed?: number;
+  costUsd?: number;
   createdAt: number;
   updatedAt: number;
 }

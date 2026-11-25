@@ -584,6 +584,63 @@ export class PamcServer {
         const result = await this.missionRunner.approveTaskCheckpoint(taskId, approverId, body.summary);
         return this.sendJson(req, res, 200, result);
       }
+      if (pathname.startsWith('/api/tasks/') && pathname.endsWith('/clarify') && method === 'POST') {
+        if (!this.checkPermission(req, res, 'task:update')) return;
+        const taskId = pathname.replace('/api/tasks/', '').replace('/clarify', '');
+        const task = this.taskRepo.findById(taskId);
+        if (!task) return this.sendJson(req, res, 404, { error: 'Task not found' });
+        const body = await this.parseJsonBody(req).catch(() => ({}));
+        const question = String(body.question || '').trim();
+        const answer = String(body.answer || '').trim();
+        const actor = String(body.actor || 'TechLead');
+        if (!question) return this.sendJson(req, res, 400, { error: 'question is required' });
+        const existingClarifications = task.executionLogs.filter((l) => l.metadata?.type === 'CLARIFICATION').length;
+        const round = existingClarifications + 1;
+        this.taskRepo.appendLog(taskId, {
+          timestamp: Date.now(),
+          source: 'AGENT',
+          level: 'INFO',
+          message: `Làm rõ #${round}: ${question}${answer ? ` -> ${answer}` : ''}`,
+          metadata: {
+            type: 'CLARIFICATION',
+            round,
+            actor,
+            question,
+            answer: answer || null,
+            status: answer ? 'DONE' : 'PENDING'
+          }
+        });
+        eventBus.publish('task.updated' as any, { taskId, round });
+        return this.sendJson(req, res, 200, { success: true, round, task: this.taskRepo.findById(taskId) });
+      }
+      if (pathname === '/api/metrics/costs' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'mission:read')) return;
+        const tasks = this.taskRepo.list({});
+        const missions = this.missionRepo.list({});
+        const agents = this.agentRepo.list();
+        const byMission = missions.map((m) => {
+          const mTasks = tasks.filter((t) => t.missionId === m.id);
+          const tokensUsed = mTasks.reduce((s, t) => s + (t.tokensUsed || 0), 0);
+          const costUsd = mTasks.reduce((s, t) => s + (t.costUsd || 0), 0);
+          const totalDurationMs = mTasks.reduce((s, t) => s + (t.completedAt && t.startedAt ? Math.max(0, t.completedAt - t.startedAt) : 0), 0);
+          return { missionId: m.id, title: m.title, status: m.status, taskCount: mTasks.length, tokensUsed, costUsd, totalDurationMs };
+        });
+        const byAgent = agents.map((a) => {
+          const aTasks = tasks.filter((t) => t.assignedAgentId === a.id);
+          return {
+            agentId: a.id,
+            name: a.name,
+            provider: a.provider,
+            role: a.role,
+            tasksCompleted: aTasks.filter((t) => t.status === 'DONE').length,
+            tokensUsed: aTasks.reduce((s, t) => s + (t.tokensUsed || 0), 0),
+            costUsd: aTasks.reduce((s, t) => s + (t.costUsd || 0), 0)
+          };
+        });
+        const totalTokens = tasks.reduce((s, t) => s + (t.tokensUsed || 0), 0);
+        const totalCostUsd = tasks.reduce((s, t) => s + (t.costUsd || 0), 0);
+        return this.sendJson(req, res, 200, { totalTokens, totalCostUsd, byMission, byAgent });
+      }
       if (pathname.startsWith('/api/tasks/') && method === 'GET') {
         if (!this.checkPermission(req, res, 'task:read')) return;
         const id = pathname.replace('/api/tasks/', '');

@@ -294,6 +294,7 @@ export class MissionRunner {
         actorType: 'AGENT',
         leaseToken: dispatchResult.leaseToken
       });
+      this.taskRepo.update(task.id, { startedAt: startTime });
 
       // 6. Execute task on agent adapter
       const adapter = this.adapterRegistry.getByProvider(agent.provider);
@@ -374,6 +375,24 @@ export class MissionRunner {
         diffContent: ''
       });
 
+      this.taskRepo.appendLog(task.id, {
+        timestamp: Date.now(),
+        source: 'QUALITY_GATE',
+        level: 'INFO',
+        message: `Auto-review verdict: ${reviewAssessment.verdict} (risk: ${reviewAssessment.riskScore ?? 'N/A'})`,
+        metadata: {
+          type: 'AUTO_REVIEW',
+          verdict: reviewAssessment.verdict,
+          reasons: reviewAssessment.reasons,
+          filesModified
+        }
+      });
+
+      // Estimate token/cost telemetry if adapter did not supply explicit billing
+      const promptChars = (`${task.description}${conventions.promptBlock}`).length;
+      const estimatedTokens = Math.max(250, Math.round(promptChars / 3.5) + 450);
+      const estimatedCostUsd = Number(((estimatedTokens / 1_000_000) * 3.0).toFixed(5));
+
       // 11. Handle Review Verdict
       if (reviewAssessment.verdict === 'WAITING_FOR_HUMAN') {
         this.lifecycle.transitionTask(task.id, 'WAITING_FOR_HUMAN', project, {
@@ -412,6 +431,12 @@ export class MissionRunner {
         actorId: 'system',
         actorType: 'SYSTEM',
         resolutionSummary: 'Task executed, quality verified, and code review approved.'
+      });
+
+      this.taskRepo.update(task.id, {
+        completedAt: Date.now(),
+        tokensUsed: estimatedTokens,
+        costUsd: estimatedCostUsd
       });
 
       // 13. Clean up locks and agent status
