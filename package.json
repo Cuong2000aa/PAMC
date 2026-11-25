@@ -11,6 +11,10 @@
   "scripts": {
     "build": "tsc && node scripts/copy-assets.js",
     "start": "node dist/src/index.js",
+    "start:bg": "bash scripts/pamc-ctl.sh start",
+    "stop": "bash scripts/pamc-ctl.sh stop",
+    "toggle": "bash scripts/pamc-ctl.sh toggle",
+    "status": "bash scripts/pamc-ctl.sh status",
     "dev": "tsc -w",
     "test": "NODE_ENV=test node --test dist/tests/**/*.test.js dist/tests/*.test.js",
     "test:unit": "NODE_ENV=test node --test dist/tests/unit/**/*.test.js",

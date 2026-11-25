@@ -752,6 +752,27 @@ export class PamcServer {
         });
       }
 
+      if (pathname === '/api/system/shutdown' && method === 'POST') {
+        const session = this.checkPermission(req, res, 'system:manage');
+        if (!session) return;
+        this.auditRepo.log(session.username, 'USER', 'SYSTEM_SHUTDOWN', 'system', 'pamc-server', {
+          reason: 'Requested via Web/API control'
+        });
+        this.sendJson(req, res, 200, { success: true, message: 'PAMC server is shutting down...' });
+        setTimeout(async () => {
+          try {
+            const pidFile = path.resolve(process.cwd(), 'data', 'pamc.pid');
+            if (fs.existsSync(pidFile)) fs.unlinkSync(pidFile);
+            await this.stop();
+            this.db.close();
+          } catch {}
+          if (process.env.NODE_ENV !== 'test') {
+            process.exit(0);
+          }
+        }, 150);
+        return;
+      }
+
       // -------------------------------------------------------------
       // Static Web App Serving
       // -------------------------------------------------------------

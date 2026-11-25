@@ -49,6 +49,10 @@
         <span id="ws-status-text">WEBSOCKET CONNECTED</span>
       </div>
 
+      <button onclick="shutdownServer()" title="Tắt PAMC Server" class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-500/30 transition flex items-center gap-1.5 font-semibold">
+        <i class="fa-solid fa-power-off"></i> <span>Stop Server</span>
+      </button>
+
       <button id="theme-toggle" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition">
         <i class="fa-solid fa-moon text-sm"></i>
       </button>
@@ -275,6 +279,25 @@
       } catch (err) {
         console.error(`API Error on ${path}:`, err);
         throw err;
+      }
+    }
+
+    async function shutdownServer() {
+      if (!confirm('Bạn có chắc muốn tắt PAMC Server không?')) return;
+      try {
+        await api('/api/system/shutdown', { method: 'POST' });
+        if (ws) { ws.onclose = null; ws.close(); }
+        document.getElementById('ws-status-text').textContent = 'SERVER STOPPED';
+        document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-400';
+        document.getElementById('screen-container').innerHTML = `
+          <div class="p-8 rounded-xl bg-slate-900 border border-slate-800 text-center space-y-3 max-w-md mx-auto mt-12">
+            <i class="fa-solid fa-power-off text-4xl text-rose-400"></i>
+            <h2 class="text-lg font-bold text-white">PAMC Server đã tắt an toàn</h2>
+            <p class="text-xs text-slate-400">Database SQLite đã được đóng sạch sẽ. Để bật lại, hãy bấm đúp vào <code>PAMC.app</code> hoặc <code>PAMC.command</code> trong thư mục dự án.</p>
+          </div>
+        `;
+      } catch (err) {
+        alert('Không thể tắt server: ' + err.message);
       }
     }
 
