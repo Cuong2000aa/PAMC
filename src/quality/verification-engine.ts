@@ -253,6 +253,7 @@ export class QualityVerificationEngine {
       buildCommand?: string;
     };
   }): Promise<VerificationReport> {
+    this.qualityRepo.deleteByTask(params.task.id);
     const checks: QualityCheckResult[] = [];
     const reasons: string[] = [];
     const cwd = params.task.workspacePath || params.project.repoPath;

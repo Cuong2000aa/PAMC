@@ -591,6 +591,10 @@ export class QualityRepository {
     return fullCheck;
   }
 
+  deleteByTask(taskId: string): void {
+    this.db.prepare('DELETE FROM quality_checks WHERE task_id = ?;').run(taskId);
+  }
+
   listByTask(taskId: string): QualityCheckResult[] {
     const rows = this.db.prepare('SELECT * FROM quality_checks WHERE task_id = ? ORDER BY executed_at DESC;').all(taskId);
     return rows.map((r) => ({

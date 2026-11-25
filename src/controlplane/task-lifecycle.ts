@@ -88,6 +88,14 @@ export class TaskLifecycleManager {
       );
     }
 
+    // 1.5 Clear stale quality checks when retrying a previously failed/timed-out/rejected task
+    if (
+      (currentStatus === 'FAILED' || currentStatus === 'TIMED_OUT' || currentStatus === 'REJECTED') &&
+      (targetStatus === 'READY' || targetStatus === 'PLANNED' || targetStatus === 'DRAFT')
+    ) {
+      this.qualityRepo.deleteByTask(taskId);
+    }
+
     // 2. Strict Enforcement: Transition to completion states requires quality evidence (Q3, Q10)
     const completionStates: TaskStatus[] = ['VERIFIED', 'APPROVED', 'COMMITTING', 'PUSHING', 'DELIVERED', 'DONE'];
     if (completionStates.includes(targetStatus)) {
