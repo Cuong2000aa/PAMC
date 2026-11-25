@@ -2763,10 +2763,6 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
         }
       }
     }
-      } catch (err) {
-        alert('Mission run failed: ' + err.message);
-      }
-    }
 
     async function triggerApproveTask(taskId) {
       const summary = prompt('Enter human signoff reason / approval summary:', 'Approved by system operator');
