@@ -833,6 +833,10 @@ export class PamcServer {
         return;
       }
 
+      if (pathname.startsWith('/api/')) {
+        return this.sendJson(req, res, 404, { error: `API endpoint not found: ${method} ${pathname}` });
+      }
+
       // -------------------------------------------------------------
       // Static Web App Serving
       // -------------------------------------------------------------
