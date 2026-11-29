@@ -23,6 +23,18 @@ export interface DiscoveredIdeSession {
   alreadyImported?: boolean;
 }
 
+function getDefaultCursorGlobalDbPath(): string {
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+    return path.join(appData, 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+  }
+  if (process.platform === 'linux') {
+    const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+    return path.join(xdgConfig, 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+  }
+  return path.join(os.homedir(), 'Library', 'Application Support', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+}
+
 export class IdeSessionWatcher {
   private antigravityBrainDir: string;
   private cursorGlobalDbPath: string;
@@ -36,8 +48,7 @@ export class IdeSessionWatcher {
     this.antigravityBrainDir =
       options?.antigravityBrainDir || path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
     this.cursorGlobalDbPath =
-      options?.cursorGlobalDbPath ||
-      path.join(os.homedir(), 'Library', 'Application Support', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+      options?.cursorGlobalDbPath || getDefaultCursorGlobalDbPath();
     this.cursorProjectsDir =
       options?.cursorProjectsDir || path.join(os.homedir(), '.cursor', 'projects');
   }

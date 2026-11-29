@@ -37,7 +37,12 @@ export class TaskDispatcher {
   /**
    * PUSH DISPATCH: Control plane designates an agent to execute a task
    */
-  pushTask(taskId: string, agentId: string, leaseDurationMs: number = 300_000): DispatchResult {
+  pushTask(
+    taskId: string,
+    agentId: string,
+    leaseDurationMs: number = 300_000,
+    options?: { bypassRoleCheck?: boolean }
+  ): DispatchResult {
     const task = this.taskRepo.findById(taskId);
     if (!task) {
       return { success: false, error: `Task ${taskId} not found` };
@@ -52,16 +57,22 @@ export class TaskDispatcher {
       return { success: false, error: `Agent ${agentId} is not available (status: ${agent.status})` };
     }
 
-    // Backpressure: Prevent overloading an agent beyond concurrency limits
-    if (this.maxConcurrentTasksPerAgent === 1 && agent.status === 'BUSY' && agent.currentTaskId) {
+    // Backpressure: Prevent overloading an agent beyond concurrency limits.
+    // Allow same-task re-dispatch (stale BUSY after crash/rerun) — tránh deadlock self-busy.
+    if (
+      this.maxConcurrentTasksPerAgent === 1 &&
+      agent.status === 'BUSY' &&
+      agent.currentTaskId &&
+      agent.currentTaskId !== taskId
+    ) {
       return {
         success: false,
         error: `Agent ${agent.name} is currently busy with task ${agent.currentTaskId}. Backpressure active.`
       };
     }
 
-    // Verify role & specialization match
-    if (!this.isAgentEligibleForTask(agent, task)) {
+    // Verify role & specialization match (unless routed dynamically by PagbrRouter)
+    if (!options?.bypassRoleCheck && !this.isAgentEligibleForTask(agent, task)) {
       return {
         success: false,
         error: `Agent ${agent.name} does not match required role (${task.requiredRole}) or specialization (${task.requiredSpecialization})`

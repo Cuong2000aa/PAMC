@@ -77,7 +77,7 @@ export async function bootstrapServer(customDbPath?: string, customPort?: number
     const antiBusy = preserveBusy('agent-antigravity', 'IDLE');
     server.agentRepo.register({
       id: 'agent-antigravity',
-      name: 'Antigravity — Não PAMC (Chief of Staff)',
+      name: 'Antigravity',
       provider: 'antigravity',
       runtime: 'acp',
       ideAssociation: 'antigravity',
@@ -101,7 +101,7 @@ export async function bootstrapServer(customDbPath?: string, customPort?: number
     const cursorBusy = preserveBusy('agent-cursor', 'IDLE');
     server.agentRepo.register({
       id: 'agent-cursor',
-      name: 'Cursor — Ban Kỹ thuật & QA / DB',
+      name: 'Cursor',
       provider: 'cursor',
       runtime: 'mcp',
       ideAssociation: 'cursor',
@@ -204,6 +204,24 @@ if (isMain) {
 
       process.on('SIGINT', () => handleShutdown('SIGINT'));
       process.on('SIGTERM', () => handleShutdown('SIGTERM'));
+      process.on('SIGHUP', () => handleShutdown('SIGHUP'));
+      process.on('uncaughtException', (err) => {
+        console.error('[PAMC] uncaughtException:', err);
+      });
+      process.on('unhandledRejection', (reason) => {
+        console.error('[PAMC] unhandledRejection:', reason);
+      });
+      process.on('exit', (code) => {
+        // sync only — last chance breadcrumb when SIGKILL skipped graceful handlers
+        try {
+          require('fs').appendFileSync(
+            require('path').join(process.cwd(), 'data', 'pamc.log'),
+            `\n[${new Date().toISOString()}] process.exit code=${code}\n`
+          );
+        } catch {
+          /* ignore */
+        }
+      });
     })
     .catch((err) => {
       console.error('Fatal initialization error:', err);

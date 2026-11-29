@@ -46,23 +46,40 @@ export class GitManager {
   private glabCliPath: string | null = null;
 
   /**
+   * Resolve CLI binary across macOS, Linux, and Windows
+   */
+  private resolveCliBinary(name: string): string | null {
+    const isWin = process.platform === 'win32';
+    const exeName = isWin ? `${name}.exe` : name;
+    const candidates = isWin
+      ? [
+          path.join(process.env.ProgramFiles || 'C:\\Program Files', name, exeName),
+          path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', name, exeName)
+        ]
+      : [
+          path.join(os.homedir(), '.local', 'bin', exeName),
+          `/opt/homebrew/bin/${exeName}`,
+          `/usr/local/bin/${exeName}`,
+          `/usr/bin/${exeName}`
+        ];
+    for (const cand of candidates) {
+      if (fs.existsSync(cand)) return cand;
+    }
+    const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+    for (const dir of pathDirs) {
+      const full = path.join(dir, exeName);
+      if (fs.existsSync(full)) return full;
+    }
+    return null;
+  }
+
+  /**
    * Resolve `gh` CLI path
    */
   public getGhCliPath(): string | null {
     if (this.ghCliPath) return this.ghCliPath;
-    const candidates = [
-      path.join(os.homedir(), '.local', 'bin', 'gh'),
-      '/usr/local/bin/gh',
-      '/opt/homebrew/bin/gh',
-      '/usr/bin/gh'
-    ];
-    for (const cand of candidates) {
-      if (fs.existsSync(cand)) {
-        this.ghCliPath = cand;
-        return cand;
-      }
-    }
-    return null;
+    this.ghCliPath = this.resolveCliBinary('gh');
+    return this.ghCliPath;
   }
 
   /**
@@ -70,26 +87,20 @@ export class GitManager {
    */
   public getGlabCliPath(): string | null {
     if (this.glabCliPath) return this.glabCliPath;
-    const candidates = [
-      path.join(os.homedir(), '.local', 'bin', 'glab'),
-      '/usr/local/bin/glab',
-      '/opt/homebrew/bin/glab',
-      '/usr/bin/glab'
-    ];
-    for (const cand of candidates) {
-      if (fs.existsSync(cand)) {
-        this.glabCliPath = cand;
-        return cand;
-      }
-    }
-    return null;
+    this.glabCliPath = this.resolveCliBinary('glab');
+    return this.glabCliPath;
   }
 
   /**
    * Execute git command with working directory
    */
   async runGit(repoPath: string, args: string[]): Promise<string> {
-    const { stdout } = await execFileAsync('git', args, { cwd: repoPath });
+    const { stdout } = await execFileAsync('git', args, {
+      cwd: repoPath,
+      // Huge dirty Mobile_ACFC diffs used to blow default 1MB and destabilize PAMC
+      maxBuffer: 512 * 1024,
+      timeout: 30_000
+    });
     return stdout.trim();
   }
 
@@ -139,8 +150,14 @@ export class GitManager {
    * Get working diff or staged diff
    */
   async getDiff(repoPath: string, stagedOnly: boolean = false): Promise<string> {
+    // Cap patch size — full working-tree diff on monorepos can be tens of MB
     const args = stagedOnly ? ['diff', '--cached'] : ['diff'];
-    return this.runGit(repoPath, args);
+    try {
+      const out = await this.runGit(repoPath, args);
+      return out.length > 512_000 ? out.slice(0, 512_000) : out;
+    } catch {
+      return '';
+    }
   }
 
   /**
@@ -179,16 +196,27 @@ export class GitManager {
     author?: string;
   }): Promise<string> {
     const author = params.author || 'PAMC Bot <bot@pamc.local>';
-    const files = params.filesToStage && params.filesToStage.length > 0 ? params.filesToStage : [];
+    const files = (params.filesToStage || []).map((f) => f.trim()).filter(Boolean);
 
-    if (files.length > 0) {
-      for (const f of files) {
-        if (fs.existsSync(path.join(params.repoPath, f))) {
-          await this.runGit(params.repoPath, ['add', f]);
-        }
+    // HARD RULE: never `git add -A` for task-scoped commits or empty allowlists
+    if (files.length === 0) {
+      throw new Error(
+        'createScopedCommit refused: filesToStage is empty. Pass explicit task file paths; git add -A is forbidden for scoped commits.'
+      );
+    }
+
+    let staged = 0;
+    for (const f of files) {
+      const abs = path.join(params.repoPath, f);
+      if (fs.existsSync(abs)) {
+        await this.runGit(params.repoPath, ['add', '--', f]);
+        staged += 1;
       }
-    } else {
-      await this.runGit(params.repoPath, ['add', '-A']);
+    }
+    if (staged === 0) {
+      throw new Error(
+        `createScopedCommit refused: none of the ${files.length} filesToStage exist on disk under ${params.repoPath}`
+      );
     }
 
     await this.runGit(params.repoPath, ['commit', '-m', params.message, `--author=${author}`]);
@@ -196,10 +224,30 @@ export class GitManager {
   }
 
   /**
-   * Stage files and commit
+   * Explicit full-workspace commit (tests / intentional deliver-all).
+   * NOT for task-scoped mission delivery — use createScopedCommit with file list.
    */
   async createCommit(repoPath: string, message: string, author: string = 'PAMC Bot <bot@pamc.local>'): Promise<string> {
-    return this.createScopedCommit({ repoPath, message, author });
+    const authorLine = author || 'PAMC Bot <bot@pamc.local>';
+    // Stage paths from porcelain listing — never `git add -A`
+    const porcelain = await this.runGit(repoPath, ['status', '--porcelain']);
+    const paths: string[] = [];
+    for (const line of porcelain.split('\n')) {
+      if (!line.trim()) continue;
+      // Official format: two-char XY + space + path (renames: "old -> new")
+      const rest = line.length >= 3 ? line.slice(2).trimStart() : line.trim();
+      const target = rest.includes(' -> ') ? rest.split(' -> ').pop()!.trim() : rest.trim();
+      const cleaned = target.replace(/^"/, '').replace(/"$/, '');
+      if (cleaned) paths.push(cleaned);
+    }
+    if (paths.length === 0) {
+      throw new Error('createCommit refused: working tree has no changes to commit');
+    }
+    for (const f of paths) {
+      await this.runGit(repoPath, ['add', '--', f]);
+    }
+    await this.runGit(repoPath, ['commit', '-m', message, `--author=${authorLine}`]);
+    return this.runGit(repoPath, ['rev-parse', 'HEAD']);
   }
 
   /**
@@ -229,10 +277,20 @@ export class GitManager {
       reasons.push(`Direct push to protected branch "${targetBranch}" is strictly forbidden. A PR/MR must be opened.`);
     }
 
-    // 2. Scan working and staged diffs for unresolved conflict markers and secrets
+    // 2. Scan working, staged diffs, and untracked files for unresolved conflict markers and secrets
     const unstagedDiff = await this.getDiff(repoPath, false);
     const stagedDiff = await this.getDiff(repoPath, true);
-    const diff = `${unstagedDiff}\n${stagedDiff}`;
+    let untrackedText = '';
+    try {
+      const status = await this.getStatus(repoPath);
+      for (const rel of status.untrackedFiles.slice(0, 50)) {
+        const abs = path.join(repoPath, rel);
+        if (fs.existsSync(abs) && fs.statSync(abs).isFile() && fs.statSync(abs).size <= 256_000) {
+          untrackedText += '\n' + fs.readFileSync(abs, 'utf8');
+        }
+      }
+    } catch {}
+    const diff = `${unstagedDiff}\n${stagedDiff}\n${untrackedText}`;
     const conflictMarkerRegex = /^\+(<{7}|={7}|>{7})(?: |$)/m;
     if (conflictMarkerRegex.test(diff)) {
       reasons.push('Unresolved git merge conflict markers found in diff.');
@@ -704,5 +762,103 @@ export class GitManager {
     }
 
     return { success: false, error: `Remote PR/MR merge not implemented for provider "${provider}".` };
+  }
+
+  /**
+   * Create an isolated git worktree for parallel sub-task execution without polluting the main working tree.
+   */
+  async createTaskWorktree(
+    repoPath: string,
+    taskId: string
+  ): Promise<{ worktreePath: string; branchName: string }> {
+    const shortId = taskId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 10) || String(Date.now());
+    const worktreesRoot = path.join(repoPath, '.worktrees');
+    const worktreePath = path.join(worktreesRoot, `pamc-${shortId}`);
+    const branchName = `pamc-wt-${shortId}`;
+
+    fs.mkdirSync(worktreesRoot, { recursive: true });
+
+    // Ensure .worktrees/ is ignored locally via .git/info/exclude
+    const excludePath = path.join(repoPath, '.git', 'info', 'exclude');
+    if (fs.existsSync(excludePath)) {
+      const existing = fs.readFileSync(excludePath, 'utf8');
+      if (!existing.split('\n').some((l) => l.trim() === '.worktrees/' || l.trim() === '.worktrees')) {
+        fs.appendFileSync(excludePath, `${existing.endsWith('\n') ? '' : '\n'}.worktrees/\n`);
+      }
+    }
+
+    if (fs.existsSync(worktreePath)) {
+      await this.cleanupTaskWorktree(repoPath, worktreePath, branchName);
+    }
+
+    await this.runGit(repoPath, ['worktree', 'add', '-b', branchName, worktreePath, 'HEAD']);
+
+    // Symlink (or Windows junction) Flutter .dart_tool cache when available so analyze/test runs fast
+    const srcDartTool = path.join(repoPath, '.dart_tool');
+    const dstDartTool = path.join(worktreePath, '.dart_tool');
+    if (fs.existsSync(srcDartTool) && !fs.existsSync(dstDartTool)) {
+      try {
+        fs.symlinkSync(srcDartTool, dstDartTool, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch {
+        // Optional cache symlink
+      }
+    }
+
+    return { worktreePath, branchName };
+  }
+
+  /**
+   * Sync only scoped modified/untracked files from an isolated worktree back into the primary repo, then remove the worktree.
+   */
+  async syncWorktreeAndCleanup(params: {
+    repoPath: string;
+    worktreePath: string;
+    branchName?: string;
+    allowedFiles?: string[];
+  }): Promise<{ syncedFiles: string[] }> {
+    const syncedFiles: string[] = [];
+    try {
+      const wtStatus = await this.getStatus(params.worktreePath);
+      const changed = Array.from(new Set([...wtStatus.modifiedFiles, ...wtStatus.untrackedFiles])).filter(
+        (f) => f && !f.startsWith('.dart_tool') && !f.startsWith('.worktrees')
+      );
+
+      const allow = (params.allowedFiles || []).map((f) => f.trim().replace(/^\.\//, '')).filter(Boolean);
+      const matchesAllow = (filePath: string) => {
+        if (allow.length === 0) return true;
+        return allow.some((a) => (a.endsWith('/') ? filePath.startsWith(a) : filePath === a));
+      };
+
+      for (const rel of changed) {
+        if (!matchesAllow(rel)) continue;
+        const srcFile = path.join(params.worktreePath, rel);
+        const dstFile = path.join(params.repoPath, rel);
+        if (fs.existsSync(srcFile) && fs.statSync(srcFile).isFile()) {
+          fs.mkdirSync(path.dirname(dstFile), { recursive: true });
+          fs.copyFileSync(srcFile, dstFile);
+          syncedFiles.push(rel);
+        }
+      }
+    } finally {
+      await this.cleanupTaskWorktree(params.repoPath, params.worktreePath, params.branchName);
+    }
+    return { syncedFiles };
+  }
+
+  async cleanupTaskWorktree(repoPath: string, worktreePath: string, branchName?: string): Promise<void> {
+    try {
+      await this.runGit(repoPath, ['worktree', 'remove', '--force', worktreePath]);
+    } catch {
+      if (fs.existsSync(worktreePath)) {
+        fs.rmSync(worktreePath, { recursive: true, force: true });
+      }
+    }
+    if (branchName) {
+      try {
+        await this.runGit(repoPath, ['branch', '-D', branchName]);
+      } catch {
+        // Branch may already be removed
+      }
+    }
   }
 }

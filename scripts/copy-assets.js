@@ -22,9 +22,14 @@ if (fs.existsSync('src/db/schema.sql')) {
   console.log('✓ Copied src/db/schema.sql -> dist/db & dist/src/db');
 }
 
-// Copy web assets
-if (fs.existsSync('src/web/index.html')) {
-  fs.copyFileSync('src/web/index.html', path.resolve('dist', 'web', 'index.html'));
-  fs.copyFileSync('src/web/index.html', path.resolve('dist', 'src', 'web', 'index.html'));
-  console.log('✓ Copied src/web/index.html -> dist/web & dist/src/web');
+// Copy all web assets (index.html, *.js, *.css, etc.)
+if (fs.existsSync('src/web')) {
+  const entries = fs.readdirSync('src/web');
+  for (const name of entries) {
+    const srcFile = path.resolve('src/web', name);
+    if (!fs.statSync(srcFile).isFile()) continue;
+    fs.copyFileSync(srcFile, path.resolve('dist', 'web', name));
+    fs.copyFileSync(srcFile, path.resolve('dist', 'src', 'web', name));
+    console.log(`✓ Copied src/web/${name} -> dist/web & dist/src/web`);
+  }
 }

@@ -69,8 +69,16 @@ export class BrainService {
   }): MissionDirective {
     const existing = this.directiveRepo.getActive(input.mission.id);
     if (existing) {
+      const hasReadyOrRunning = input.tasks.some(
+        (t) => t.status === 'READY' || t.status === 'RUNNING' || t.status === 'ASSIGNED'
+      );
+      // Stale COMPLETE while Code/QA still READY — supersede (đừng đứng cứng)
+      const staleComplete = existing.order === 'COMPLETE' && hasReadyOrRunning;
       // If memory still not warmed but active order is not WARM — supersede toward warm
-      if (!isMemoryWarmedForBrain(input.memory) && existing.order !== 'WARM_MEMORY') {
+      const needWarm =
+        !isMemoryWarmedForBrain(input.memory) && existing.order !== 'WARM_MEMORY';
+      if (staleComplete || needWarm) {
+        this.completeActive(input.mission.id);
         const forced = proposeNextDirective({
           mission: input.mission,
           tasks: input.tasks,

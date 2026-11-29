@@ -42,7 +42,23 @@ export class WorkspaceSnapshotTracker {
     'dist',
     '.gemini',
     'data',
-    '.DS_Store'
+    '.DS_Store',
+    // Flutter / mobile / large trees — hashing these OOMs PAMC on repos like Mobile_ACFC
+    'build',
+    '.dart_tool',
+    '.flutter-plugins-dependencies',
+    '.idea',
+    '.vscode',
+    'Pods',
+    '.gradle',
+    '.worktrees',
+    'coverage',
+    'ios/Pods',
+    'android/.gradle',
+    'android/app/build',
+    'PPApp',
+    'dominos-app',
+    '.pub-cache'
   ]);
 
   /**
@@ -72,6 +88,16 @@ export class WorkspaceSnapshotTracker {
         } else if (entry.isFile() || entry.isSymbolicLink()) {
           try {
             const stat = fs.statSync(fullPath);
+            // Skip huge binaries (assets, archives) — avoid OOM on mobile monorepos
+            if (stat.size > 2 * 1024 * 1024) {
+              files.set(relPath, {
+                path: relPath,
+                hash: `size:${stat.size}:mtime:${stat.mtimeMs}`,
+                size: stat.size,
+                mtime: stat.mtimeMs
+              });
+              continue;
+            }
             const content = fs.readFileSync(fullPath);
             const hash = createHash('sha256').update(content).digest('hex');
             files.set(relPath, {
@@ -244,6 +270,11 @@ export class WorkspaceManager {
    */
   pruneExpiredLocks(): number {
     return this.lockRepo.pruneExpired();
+  }
+
+  /** Expired + orphan locks (agent IDLE / task not active) after crash */
+  purgeStaleLocks(): number {
+    return this.lockRepo.purgeStaleLocks();
   }
 
   /**

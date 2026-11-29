@@ -162,20 +162,53 @@ export class TechnicalPlanner {
 
   /**
    * Map stack → implementation role for IT-department staffing.
+   * FRONTEND only with strong UI signals; Node/TS API / RBAC / server → BACKEND_DEV.
    */
   resolveImplementationRole(repoProfile: RepositoryProfile, mission: Mission): FunctionalRole {
     const primary = this.resolvePrimarySpecialization(repoProfile, mission);
     if (primary === 'FLUTTER') return 'MOBILE_DEV';
-    if (primary === 'REACT' || primary === 'NEXTJS') return 'FRONTEND_DEV';
+
     const text = `${mission.title} ${mission.description}`.toLowerCase();
-    if (/\b(ui|frontend|react|next\.?js|figma)\b/.test(text)) return 'FRONTEND_DEV';
-    if (/\b(mobile|flutter|ios|android)\b/.test(text)) return 'MOBILE_DEV';
+    const backendSignal =
+      /\b(api|backend|server|express|nest\.?js|fastify|sqlite|postgres|oracle|rbac|auth service|graphql|rest endpoint|microservice)\b/.test(
+        text
+      );
+    const frontendSignal =
+      primary === 'REACT' ||
+      primary === 'NEXTJS' ||
+      repoProfile.languages.includes('REACT') ||
+      repoProfile.languages.includes('NEXTJS') ||
+      /\b(ui|frontend|react|next\.?js|figma|css|tailwind|component library)\b/.test(text);
+    const mobileSignal = /\b(mobile|flutter|ios|android)\b/.test(text);
+
+    // Backend keywords win over weak UI wording (fixes BACKEND misclassified as FRONTEND)
+    if (backendSignal && !(primary === 'REACT' || primary === 'NEXTJS')) {
+      return 'BACKEND_DEV';
+    }
+    if (primary === 'REACT' || primary === 'NEXTJS') return 'FRONTEND_DEV';
+    if (frontendSignal && !backendSignal) return 'FRONTEND_DEV';
+    if (mobileSignal) return 'MOBILE_DEV';
     return 'BACKEND_DEV';
   }
 
-  resolveImplementationFiles(repoProfile: RepositoryProfile, implRole: FunctionalRole): string[] {
+  resolveImplementationFiles(
+    repoProfile: RepositoryProfile,
+    implRole: FunctionalRole,
+    mission?: Mission
+  ): string[] {
+    const text = mission
+      ? `${mission.title} ${mission.description} ${mission.acceptanceCriteria.join(' ')}`.toLowerCase()
+      : '';
+    // Docs-only / smoke ping → đừng gán src/ (tránh npm test fail oan)
+    if (
+      text &&
+      /\b(docs\/|\.md\b|markdown|smoke.?ping|documentation only|chỉ.*docs)\b/.test(text) &&
+      !/\b(src\/|lib\/|implement code|refactor|bugfix|api|endpoint)\b/.test(text)
+    ) {
+      return ['docs/'];
+    }
     if (implRole === 'MOBILE_DEV' || repoProfile.languages.includes('FLUTTER')) {
-      return ['lib/', 'test/', 'integration_test/'];
+      return ['lib/', 'test/', 'integration_test/', 'pubspec.yaml', 'pubspec.lock', 'android/', 'ios/'];
     }
     if (implRole === 'FRONTEND_DEV') {
       return ['src/', 'app/', 'components/', 'pages/'];
@@ -200,6 +233,119 @@ export class TechnicalPlanner {
     return null;
   }
 
+  private extractExplicitTargetPaths(mission: Mission): string[] {
+    const raw = `${mission.title}\n${mission.description || ''}`;
+    const matches =
+      raw.match(/\b(?:lib|src|test|tests|integration_test|docs|scripts|android|ios|app|components|pages)\/[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+\b/g) || [];
+    return Array.from(new Set(matches.map((m) => m.trim().replace(/^\.\//, ''))));
+  }
+
+  /**
+   * Split mission description into strictly disjoint workstreams (no shared files) for safe parallel execution.
+   */
+  private extractParallelWorkstreams(mission: Mission): Array<{ label: string; summary: string; files: string[] }> {
+    const desc = (mission.description || '').trim();
+    if (!desc) return [];
+    const blocks = desc
+      .split(/\n(?=(?:#{1,3}\s*\d+[\.\):]|\d+[\.\)]\s+))/)
+      .map((b) => b.trim())
+      .filter((b) => b.length > 20);
+    if (blocks.length < 2) return [];
+
+    const streams: Array<{ label: string; summary: string; files: string[] }> = [];
+    const seenFiles = new Set<string>();
+
+    for (const block of blocks) {
+      const files = Array.from(
+        new Set(
+          (
+            block.match(
+              /\b(?:lib|src|test|tests|integration_test|docs|scripts|android|ios|app|components|pages)\/[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+\b/g
+            ) || []
+          ).map((f) => f.trim().replace(/^\.\//, ''))
+        )
+      );
+      if (files.length === 0) continue;
+      // Abort parallel split if any file overlaps between workstreams (safety first)
+      if (files.some((f) => seenFiles.has(f))) return [];
+      for (const f of files) seenFiles.add(f);
+
+      const firstLine = block.split('\n')[0].replace(/^#+\s*/, '').trim().slice(0, 60);
+      streams.push({
+        label: firstLine || `Module ${streams.length + 1}`,
+        summary: block.slice(0, 1200),
+        files
+      });
+      if (streams.length >= 3) break;
+    }
+
+    return streams.length >= 2 ? streams : [];
+  }
+
+  private buildSmartPlanDetails(params: {
+    mission: Mission;
+    repoProfile: RepositoryProfile;
+    implRole: FunctionalRole;
+    implFiles: string[];
+    dbSpec: TechnicalSpecialization | null;
+    isSimple: boolean;
+  }): string {
+    const { mission, repoProfile, implRole, implFiles, dbSpec, isSimple } = params;
+    const text = `${mission.title} ${mission.description || ''}`.toLowerCase();
+    const explicitPaths = this.extractExplicitTargetPaths(mission);
+    const guardrails: string[] = ['Giữ Strict Scope — không sửa file ngoài phạm vi mission'];
+
+    if (/\b(auth|login|otp|token|password|rbac|security|permission)\b/.test(text)) {
+      guardrails.push('Kiểm tra chặt auth/token/permission, không lộ secret hoặc bypass gate');
+    }
+    if (/\b(payment|payoo|checkout|order|cart|billing|wallet)\b/.test(text)) {
+      guardrails.push('Rà soát edge-case giao dịch, null-safety và rollback trạng thái');
+    }
+    if (dbSpec || /\b(sql|schema|migration|database|sqlite|postgres)\b/.test(text)) {
+      guardrails.push('Kiểm tra schema/migration tương thích ngược trước khi sửa query');
+    }
+    if (/\b(ui|screen|page|widget|flutter|react|css|layout)\b/.test(text)) {
+      guardrails.push('Kiểm tra responsive UI, loading/empty/error states');
+    }
+
+    const verifyCmds: string[] = [];
+    if (repoProfile.lintCommand) verifyCmds.push(repoProfile.lintCommand);
+    if (repoProfile.testCommand) verifyCmds.push(repoProfile.testCommand);
+    if (verifyCmds.length === 0) {
+      verifyCmds.push(
+        repoProfile.languages.includes('FLUTTER') ? 'flutter analyze && flutter test' : 'npm run lint && npm test'
+      );
+    }
+
+    const acLines =
+      mission.acceptanceCriteria.length > 0
+        ? mission.acceptanceCriteria.map((c) => `- ${c}`).join('\n')
+        : '- Đạt lint/typecheck, test pass 100%, không phát sinh lỗi ngoài scope';
+
+    return [
+      `## Mục tiêu & Phạm vi (${isSimple ? 'Solo Fast-Track' : 'Multi-Agent DAG'})`,
+      `- Stack: ${repoProfile.languages.join(', ') || 'unknown'} | Frameworks: ${repoProfile.frameworks.join(', ') || 'n/a'}`,
+      `- Role triển khai: ${implRole}${dbSpec ? ` + DB (${dbSpec})` : ''}`,
+      `- Target files phát hiện: ${explicitPaths.length > 0 ? explicitPaths.join(', ') : implFiles.join(', ')}`,
+      '',
+      `## Kế hoạch thực thi chi tiết (BA + Tech Lead + PM → Code → QC)`,
+      `1. BA: Phân tích nghiệp vụ, luồng user, edge-case và chốt Acceptance Criteria.`,
+      `2. Tech Lead: Kiểm tra source code thực tế, xác nhận đúng file/API liên quan (${explicitPaths.length > 0 ? explicitPaths.slice(0, 4).join(', ') : implFiles.slice(0, 3).join(', ')}).`,
+      `3. PM: Phối hợp BA & Tech Lead chốt Scope nghiệp vụ + kỹ thuật (làm gì, ở đâu) để Preview trước khi code.`,
+      `4. Dev${implRole === 'MOBILE_DEV' || implRole === 'FRONTEND_DEV' ? ' + Mobile/UI' : ''}: Triển khai đúng scope đã chốt.`,
+      `5. QC & Tech Lead: QC chạy test kỹ thuật (${verifyCmds.join(' ; ')}) + Tech Lead review diff trước khi Push + MR.`,
+      '',
+      `## Ràng buộc an toàn (Guardrails)`,
+      ...guardrails.map((g) => `- ${g}`),
+      '',
+      `## Tiêu chí nghiệm thu`,
+      acLines,
+      '',
+      `## Yêu cầu gốc`,
+      mission.description || mission.title
+    ].join('\n');
+  }
+
   /**
    * Deterministically decompose an engineering mission into an ordered DAG of tasks
    */
@@ -210,24 +356,48 @@ export class TechnicalPlanner {
     const { mission, repoProfile } = params;
     const primarySpec = this.resolvePrimarySpecialization(repoProfile, mission);
     const implRole = this.resolveImplementationRole(repoProfile, mission);
-    const implFiles = this.resolveImplementationFiles(repoProfile, implRole);
+    const implFiles = this.resolveImplementationFiles(repoProfile, implRole, mission);
     const dbSpec = this.detectDatabaseSpecialization(mission);
     const isFlutter = primarySpec === 'FLUTTER' || repoProfile.languages.includes('FLUTTER');
     const complexity = detectMissionComplexity(mission);
+    const explicitPaths = this.extractExplicitTargetPaths(mission);
+    const smartPlanText = this.buildSmartPlanDetails({
+      mission,
+      repoProfile,
+      implRole,
+      implFiles,
+      dbSpec,
+      isSimple: complexity === 'SIMPLE'
+    });
 
-    // SIMPLE: Antigravity Architecture bay executes end-to-end (no Cursor handoff)
+    // SIMPLE: Antigravity executes end-to-end across a full 4-step pipeline (no Cursor handoff)
     if (complexity === 'SIMPLE') {
       return [
         {
-          title: `[Solo Anti] ${mission.title}`,
+          title: `[Phase 1 Architecture] [Solo Anti] Plan for ${mission.title}`,
           description:
-            `SIMPLE mission — Antigravity completes this end-to-end (plan + implement + verify).\n` +
-            `Persona: BA + Dev + QC + Tech Lead (solo).\n` +
-            `Stack: ${repoProfile.languages.join(', ') || 'unknown'}.\n` +
-            `Use Project Memory + Mission Brief; keep scope small.\n` +
+            `${smartPlanText}\n\n` +
+            formatRolePacksForPrompt(['ba', 'techlead', 'pm'], 2400),
+          requiredRole: 'ARCHITECT',
+          requiredSpecialization: primarySpec,
+          priority: mission.priority,
+          riskLevel: mission.riskLevel === 'CRITICAL' ? 'HIGH' : mission.riskLevel,
+          acceptanceCriteria: [
+            'Identify affected files and HARD rules before editing',
+            ...(mission.acceptanceCriteria.slice(0, 2))
+          ],
+          filesAffected: explicitPaths.length > 0 ? explicitPaths : (isFlutter ? ['docs/', 'lib/'] : ['docs/', 'src/']),
+          scopePolicy: 'STRICT_ALLOWLIST',
+          dependencyIndices: []
+        },
+        {
+          title: `[Phase 2 Implementation] [Solo Anti] ${mission.title}`,
+          description:
+            `SIMPLE Solo Anti (Step 2/4: Implement) — Antigravity implements the planned change cleanly.\n` +
+            `Persona: Dev (solo).\n` +
             `Requirements: ${mission.description}\n` +
             `Acceptance:\n${mission.acceptanceCriteria.map((c) => `- ${c}`).join('\n') || '- Complete the small change cleanly'}\n` +
-            formatRolePacksForPrompt(['ba', 'dev', 'qc', 'techlead'], 3500),
+            formatRolePacksForPrompt(['dev'], 2400),
           requiredRole: 'ARCHITECT',
           requiredSpecialization: primarySpec,
           priority: mission.priority,
@@ -238,35 +408,60 @@ export class TechnicalPlanner {
               : ['Complete the small change', 'No unrelated file churn'],
           filesAffected: implFiles.length > 0 ? implFiles : isFlutter ? ['lib/'] : ['src/', 'docs/'],
           scopePolicy: 'STRICT_ALLOWLIST',
-          dependencyIndices: []
+          dependencyIndices: [0]
+        },
+        {
+          title: `[Phase 3 Verification] [Solo Anti] Verify & test for ${mission.title}`,
+          description:
+            `SIMPLE Solo Anti (Step 3/4: Verify/QA) — Antigravity runs lint, typecheck, and targeted tests` +
+            `${repoProfile.testCommand ? ` (prefer: ${repoProfile.testCommand})` : ''}.\n` +
+            formatRolePacksForPrompt(['qc'], 2200),
+          requiredRole: 'TECH_LEAD',
+          requiredSpecialization: primarySpec,
+          priority: mission.priority,
+          riskLevel: 'LOW',
+          acceptanceCriteria: ['Pass lint, compilation/typecheck, and targeted tests'],
+          filesAffected: isFlutter ? ['test/', 'lib/'] : ['tests/', 'test/', 'src/'],
+          scopePolicy: 'STRICT_ALLOWLIST',
+          dependencyIndices: [1]
+        },
+        {
+          title: `[Phase 4 Delivery] [Solo Anti] Review & deliver ${mission.title}`,
+          description:
+            `SIMPLE Solo Anti (Step 4/4: Review & Delivery) — Antigravity reviews git diff against HARD rules and prepares delivery.\n` +
+            formatRolePacksForPrompt(['techlead'], 2200),
+          requiredRole: 'TECH_LEAD',
+          requiredSpecialization: primarySpec,
+          priority: mission.priority,
+          riskLevel: mission.riskLevel === 'CRITICAL' ? 'HIGH' : mission.riskLevel,
+          acceptanceCriteria: ['Git diff verified against HARD rules', 'Ready for delivery'],
+          filesAffected: [],
+          scopePolicy: 'OPEN_WORKSPACE',
+          dependencyIndices: [2]
         }
       ];
     }
 
     const tasks: PlannedTaskDefinition[] = [];
 
-    // Phase 1: BA + Tech Lead framing → Antigravity
+    // Phase 1: BA + Tech Lead framing
     tasks.push({
       title: `[Phase 1 Architecture] Design specification for ${mission.title}`,
       description:
-        `Persona: BA (+ Tech Lead framing). Read Project Memory first.\n` +
-        `Analyze requirements against HARD rules, identify architectural impacts, ` +
-        `and draft an implementation plan for: ${mission.description}\n` +
-        `Stack: ${repoProfile.languages.join(', ') || 'unknown'} | Frameworks: ${repoProfile.frameworks.join(', ') || 'n/a'}.\n` +
-        `Write architecture notes into the Mission Brief for Cursor (Dev) handoff. ` +
-        `Stop after the plan — do not implement until Phase 2.\n` +
-        formatRolePacksForPrompt(['ba', 'techlead'], 2800),
+        `${smartPlanText}\n\n` +
+        `Stop after finalizing the BA + Tech Lead + PM Plan for preview — do not implement until Phase 2.\n` +
+        formatRolePacksForPrompt(['ba', 'techlead', 'pm'], 2400),
       requiredRole: 'ARCHITECT',
       requiredSpecialization: primarySpec,
       priority: mission.priority,
       riskLevel: mission.riskLevel === 'CRITICAL' ? 'HIGH' : mission.riskLevel,
       acceptanceCriteria: [
         'Document module boundaries and API/UI contracts',
-        'Identify all files affected by proposed changes',
+        'Identify exact files affected by proposed changes',
         'Call out HARD project rules that constrain this mission',
         'Verify plan does not invent APIs/schema outside known source'
       ],
-      filesAffected: isFlutter ? ['docs/', 'lib/'] : ['docs/architecture/', 'docs/'],
+      filesAffected: explicitPaths.length > 0 ? explicitPaths : (isFlutter ? ['docs/', 'lib/'] : ['docs/architecture/', 'docs/']),
       scopePolicy: 'STRICT_ALLOWLIST',
       dependencyIndices: []
     });
@@ -291,28 +486,59 @@ export class TechnicalPlanner {
       implDependencies = [1];
     }
 
-    // Phase 2: Dev → Cursor
-    const implIdx = tasks.length;
-    tasks.push({
-      title: `[Phase 2 Implementation] ${mission.title}`,
-      description:
-        `Persona: Dev (${implRole}) on stack ${primarySpec}.\n` +
-        `Follow Project Memory + Phase 1 plan. Reuse existing architecture — do not invent APIs.\n` +
-        `Acceptance criteria:\n${mission.acceptanceCriteria.map((c) => `- ${c}`).join('\n') || '- Implement core functionality'}\n` +
-        formatRolePacksForPrompt(['dev'], 2500),
-      requiredRole: implRole,
-      requiredSpecialization: primarySpec,
-      priority: mission.priority,
-      riskLevel: mission.riskLevel,
-      acceptanceCriteria: mission.acceptanceCriteria.length > 0
-        ? mission.acceptanceCriteria
-        : ['Implement core functionality', 'Pass lint and compilation checks'],
-      filesAffected: implFiles,
-      scopePolicy: 'STRICT_ALLOWLIST',
-      dependencyIndices: implDependencies
-    });
+    // Phase 2: Dev (parallel disjoint workstreams when safe, otherwise single Implementation task)
+    const parallelStreams = this.extractParallelWorkstreams(mission);
+    const implIndices: number[] = [];
 
-    // Phase 3: QA → Cursor engineering bay (no dedicated QA bot in 2-seat fleet)
+    if (parallelStreams.length >= 2) {
+      const letters = ['a', 'b', 'c'];
+      parallelStreams.forEach((ws, idx) => {
+        const subIdx = tasks.length;
+        implIndices.push(subIdx);
+        tasks.push({
+          title: `[Phase 2${letters[idx] || idx + 1} Implementation] ${ws.label}`,
+          description:
+            `Persona: Dev (${implRole}) on stack ${primarySpec} — Parallel Independent Workstream.\n` +
+            `STRICT SCOPE: Edit ONLY your assigned files (${ws.files.join(', ')}). Do NOT touch files of sibling Phase 2 tasks.\n` +
+            `Follow ALL Project Memory + Source Repo Rules (.cursor/rules, CLAUDE.md, GEMINI.md).\n\n` +
+            `Workstream Details:\n${ws.summary}\n` +
+            formatRolePacksForPrompt(['dev'], 2200),
+          requiredRole: implRole,
+          requiredSpecialization: primarySpec,
+          priority: mission.priority,
+          riskLevel: mission.riskLevel,
+          acceptanceCriteria: mission.acceptanceCriteria.length > 0
+            ? mission.acceptanceCriteria
+            : ['Implement assigned workstream cleanly', 'Pass lint and compilation checks'],
+          filesAffected: ws.files,
+          scopePolicy: 'STRICT_ALLOWLIST',
+          dependencyIndices: implDependencies
+        });
+      });
+    } else {
+      const implIdx = tasks.length;
+      implIndices.push(implIdx);
+      tasks.push({
+        title: `[Phase 2 Implementation] ${mission.title}`,
+        description:
+          `Persona: Dev (${implRole}) on stack ${primarySpec}.\n` +
+          `Follow ALL Project Memory + Source Repo Rules (.cursor/rules, CLAUDE.md, GEMINI.md) + Phase 1 plan.\n` +
+          `Acceptance criteria:\n${mission.acceptanceCriteria.map((c) => `- ${c}`).join('\n') || '- Implement core functionality'}\n` +
+          formatRolePacksForPrompt(['dev'], 2500),
+        requiredRole: implRole,
+        requiredSpecialization: primarySpec,
+        priority: mission.priority,
+        riskLevel: mission.riskLevel,
+        acceptanceCriteria: mission.acceptanceCriteria.length > 0
+          ? mission.acceptanceCriteria
+          : ['Implement core functionality', 'Pass lint and compilation checks'],
+        filesAffected: explicitPaths.length > 0 ? explicitPaths : implFiles,
+        scopePolicy: 'STRICT_ALLOWLIST',
+        dependencyIndices: implDependencies
+      });
+    }
+
+    // Phase 3: QA (depends on ALL Phase 2 implementation tasks)
     const qaIdx = tasks.length;
     const qaFiles = isFlutter ? ['test/', 'integration_test/', 'lib/'] : ['tests/', 'test/', 'src/'];
     tasks.push({
@@ -334,7 +560,7 @@ export class TechnicalPlanner {
       ],
       filesAffected: qaFiles,
       scopePolicy: 'STRICT_ALLOWLIST',
-      dependencyIndices: [implIdx]
+      dependencyIndices: implIndices
     });
 
     // Phase 4: Tech Lead → Antigravity

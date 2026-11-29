@@ -227,9 +227,11 @@ export class QualityVerificationEngine {
         };
       }
       if (fs.existsSync(path.join(cwd, 'pubspec.yaml'))) {
+        // Scope analyze to lib/ — full-tree + `flutter test` OOM/kill PAMC on Mobile_ACFC-sized apps.
+        // Unit tests stay for Review/QA phase or explicit commands override.
         return {
-          lintCommand: 'dart analyze --no-fatal-warnings',
-          testCommand: fs.existsSync(path.join(cwd, 'test')) ? 'flutter test' : undefined
+          lintCommand: 'dart analyze --no-fatal-warnings lib',
+          testCommand: undefined
         };
       }
       const entries = fs.readdirSync(cwd);
@@ -252,6 +254,8 @@ export class QualityVerificationEngine {
       testCommand?: string;
       buildCommand?: string;
     };
+    /** Files attributed to this run — used to skip npm test on docs-only diffs */
+    modifiedFiles?: string[];
   }): Promise<VerificationReport> {
     this.qualityRepo.deleteByTask(params.task.id);
     const checks: QualityCheckResult[] = [];
@@ -262,6 +266,24 @@ export class QualityVerificationEngine {
       params.task.requiredRole === 'PLANNER' ||
       params.task.requiredRole === 'DATABASE_ENG' ||
       params.task.requiredRole === 'TECH_LEAD';
+    const isDocsPath = (f: string) =>
+      f === 'docs' ||
+      f === 'docs/' ||
+      f.startsWith('docs/') ||
+      f.endsWith('.md') ||
+      f.endsWith('.mdc');
+    // Docs/markdown-only scope OR diff → không chạy npm test / lint full repo (SMOKE docs fail oan).
+    const allow = params.task.filesAffected || [];
+    const docsOnlyAllow =
+      allow.length > 0 && allow.every((f) => isDocsPath(f));
+    const mods = params.modifiedFiles || [];
+    const docsOnlyDiff = mods.length > 0 && mods.every((f) => isDocsPath(f));
+    const taskText = `${params.task.title} ${params.task.description || ''}`.toLowerCase();
+    const docsOnlyIntent =
+      /\b(docs\/|smoke.?ping|documentation only|chỉ.*(docs|markdown)|\.md\b)\b/.test(taskText) &&
+      !/\b(src\/|lib\/|refactor|bugfix|endpoint|api handler)\b/.test(taskText);
+    const docsOnlyScope = docsOnlyAllow || docsOnlyDiff || docsOnlyIntent;
+    const skipHeavyCodeGates = isNonCodePhase || docsOnlyScope;
     const detected = this.resolveStackCommands(cwd);
 
     // 1. Secret Detection & Diff check
@@ -277,7 +299,8 @@ export class QualityVerificationEngine {
     }
 
     // 2. Lint Check (if configured and applicable to stack/phase)
-    const lintCmd = params.commands?.lintCommand ?? (isNonCodePhase ? undefined : detected.lintCommand);
+    const lintCmd =
+      params.commands?.lintCommand ?? (skipHeavyCodeGates ? undefined : detected.lintCommand);
     if (params.project.qualityPolicy.requireLintPass && lintCmd) {
       const lintCheck = await this.executeCheck({
         taskId: params.task.id,
@@ -291,7 +314,7 @@ export class QualityVerificationEngine {
       if (lintCheck.status !== 'PASS') {
         reasons.push(`Lint check failed with exit code ${lintCheck.exitCode}`);
       }
-    } else if (params.project.qualityPolicy.requireLintPass && !isNonCodePhase) {
+    } else if (params.project.qualityPolicy.requireLintPass && !skipHeavyCodeGates) {
       checks.push(this.qualityRepo.recordCheck({
         taskId: params.task.id,
         projectId: params.project.id,
@@ -302,10 +325,24 @@ export class QualityVerificationEngine {
         exitCode: 0,
         outputSummary: 'No root lint script configured for this workspace stack; skipped.'
       }));
+    } else if (params.project.qualityPolicy.requireLintPass && docsOnlyScope) {
+      checks.push(
+        this.qualityRepo.recordCheck({
+          taskId: params.task.id,
+          projectId: params.project.id,
+          commitSha: params.commitSha,
+          checkType: 'LINT',
+          status: 'PASS',
+          command: 'none',
+          exitCode: 0,
+          outputSummary: 'Skipped lint: task scope is docs/markdown-only.'
+        })
+      );
     }
 
     // 3. Unit Test Check (if configured and applicable to stack/phase)
-    const testCmd = params.commands?.testCommand ?? (isNonCodePhase ? undefined : detected.testCommand);
+    const testCmd =
+      params.commands?.testCommand ?? (skipHeavyCodeGates ? undefined : detected.testCommand);
     if (params.project.qualityPolicy.requireUnitTestPass && testCmd) {
       const testCheck = await this.executeCheck({
         taskId: params.task.id,
@@ -319,7 +356,7 @@ export class QualityVerificationEngine {
       if (testCheck.status !== 'PASS') {
         reasons.push(`Unit tests failed with exit code ${testCheck.exitCode}`);
       }
-    } else if (params.project.qualityPolicy.requireUnitTestPass && !isNonCodePhase) {
+    } else if (params.project.qualityPolicy.requireUnitTestPass && !skipHeavyCodeGates) {
       checks.push(this.qualityRepo.recordCheck({
         taskId: params.task.id,
         projectId: params.project.id,
@@ -330,6 +367,19 @@ export class QualityVerificationEngine {
         exitCode: 0,
         outputSummary: 'No root unit test script configured for this workspace stack; skipped.'
       }));
+    } else if (params.project.qualityPolicy.requireUnitTestPass && docsOnlyScope) {
+      checks.push(
+        this.qualityRepo.recordCheck({
+          taskId: params.task.id,
+          projectId: params.project.id,
+          commitSha: params.commitSha,
+          checkType: 'UNIT_TEST',
+          status: 'PASS',
+          command: 'none',
+          exitCode: 0,
+          outputSummary: 'Skipped unit tests: task scope is docs/markdown-only.'
+        })
+      );
     }
 
     // Determine overall status: UNKNOWN is never PASS!

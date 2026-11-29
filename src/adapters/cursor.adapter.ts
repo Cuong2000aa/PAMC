@@ -9,7 +9,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type {
@@ -22,8 +22,56 @@ import type {
   NormalizedEvent
 } from './adapter.interface.js';
 import { eventBus } from '../core/event-bus.js';
+import { startPulse, touchPulse, endPulse } from '../execution/execution-pulse.js';
+import {
+  parseAgentStreamChunk,
+  formatChatLineForWs
+} from './agent-stream-format.js';
+import { createCursorChatId, isCursorChatId } from './cursor-chat-bind.js';
 
 const execFileAsync = promisify(execFile);
+
+/** Cheap git dirty list — avoid `-uall` (Mobile_ACFC worktrees → multi‑MB / SIGKILL). */
+function listGitPorcelainPaths(workspacePath: string): string[] {
+  try {
+    const out = execFileSync(
+      'git',
+      [
+        '-c',
+        'status.branch=false',
+        'status',
+        '--porcelain',
+        '--untracked-files=no',
+        '--ignore-submodules=all'
+      ],
+      {
+        cwd: workspacePath,
+        encoding: 'utf8',
+        timeout: 8_000,
+        maxBuffer: 512 * 1024
+      }
+    );
+    return out
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => line.replace(/^[MADRCU?!]{1,2}\s+/, '').replace(/^.* -> /, ''))
+      .filter((p) => p && !p.startsWith('.worktrees/') && !p.startsWith('PPApp/'))
+      .slice(0, 400);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Files touched during this run only (post − pre).
+ * Tránh fail STRICT_ALLOWLIST vì repo đã bẩn sẵn (.worktrees, PPApp, …).
+ */
+function listChangedFilesViaGit(workspacePath: string, baseline: Set<string> = new Set()): string[] {
+  const now = listGitPorcelainPaths(workspacePath);
+  if (baseline.size === 0) return now.slice(0, 500);
+  return now.filter((p) => !baseline.has(p)).slice(0, 500);
+}
 
 export class CursorAdapter implements IIDEAdapter {
   readonly id = 'cursor-adapter';
@@ -33,8 +81,18 @@ export class CursorAdapter implements IIDEAdapter {
 
   private activeSessions = new Map<string, AgentSession>();
   private sessionQueues = new Map<string, NormalizedEvent[]>();
-  private executionResults = new Map<string, { success: boolean; output: string; filesChanged?: string[]; blockedReason?: string }>();
+  private executionResults = new Map<
+    string,
+    {
+      success: boolean;
+      output: string;
+      filesChanged?: string[];
+      blockedReason?: string;
+      status?: ExecutionHandle['status'];
+    }
+  >();
   private runningProcesses = new Map<string, ChildProcess>();
+  private cancelledExecutions = new Set<string>();
   private binaryPath: string | null = null;
   public useMockTransport: boolean = false;
 
@@ -45,7 +103,7 @@ export class CursorAdapter implements IIDEAdapter {
   }
 
   /**
-   * Resolve installed Cursor CLI binary location on macOS
+   * Resolve installed Cursor CLI binary (macOS app bundle + common Linux/PATH locations)
    */
   public getBinaryPath(): string | null {
     if (this.binaryPath) return this.binaryPath;
@@ -54,7 +112,8 @@ export class CursorAdapter implements IIDEAdapter {
       '/Applications/Cursor.app/Contents/Resources/app/bin/cursor',
       path.join(os.homedir(), 'Applications', 'Cursor.app', 'Contents', 'Resources', 'app', 'bin', 'cursor'),
       '/usr/local/bin/cursor',
-      '/opt/homebrew/bin/cursor'
+      '/opt/homebrew/bin/cursor',
+      path.join(os.homedir(), '.local', 'bin', 'cursor')
     ];
 
     for (const cand of candidates) {
@@ -63,6 +122,24 @@ export class CursorAdapter implements IIDEAdapter {
         return cand;
       }
     }
+
+    // PATH lookup (Linux / custom installs)
+    try {
+      const which = process.platform === 'win32' ? 'where' : 'which';
+      const stdout = execFileSync(which, ['cursor'], {
+        encoding: 'utf8',
+        timeout: 3000
+      });
+      const first = String(stdout || '')
+        .split('\n')
+        .map((s: string) => s.trim())
+        .find(Boolean);
+      if (first && fs.existsSync(first)) {
+        this.binaryPath = first;
+        return first;
+      }
+    } catch {}
+
     return null;
   }
 
@@ -288,12 +365,20 @@ export class CursorAdapter implements IIDEAdapter {
         type: 'TEXT',
         content: chunkMsg
       });
+      startPulse({
+        taskId: task.taskId,
+        executionId,
+        provider: 'cursor',
+        detail: 'mock transport'
+      });
       eventBus.publish('agent.stream_chunk' as any, {
         sessionId,
         taskId: task.taskId,
         provider: 'cursor',
         chunk: chunkMsg
       });
+      touchPulse(task.taskId, { chunk: chunkMsg });
+      endPulse(task.taskId, 'DONE', 'mock completed');
 
       queue.push({
         eventId: randomUUID(),
@@ -306,14 +391,15 @@ export class CursorAdapter implements IIDEAdapter {
       this.executionResults.set(executionId, {
         success: true,
         output: `[MOCKED_ORCHESTRATION] Cursor executed ${task.taskId}`,
-        filesChanged: []
+        filesChanged: [],
+        status: 'COMPLETED'
       });
 
       return {
         executionId,
         sessionId,
         taskId: task.taskId,
-        status: 'RUNNING'
+        status: 'COMPLETED'
       };
     }
 
@@ -323,7 +409,52 @@ export class CursorAdapter implements IIDEAdapter {
       throw new Error('Cursor CLI binary not available for real execution');
     }
 
-    const args = ['agent', '--print', '--output-format', 'json', '--workspace', task.workspacePath];
+    // Reuse durable CLI chat (history) when mission/project bound a chat id
+    let chatId =
+      typeof task.context?.cursorChatId === 'string' && isCursorChatId(task.context.cursorChatId)
+        ? String(task.context.cursorChatId).trim()
+        : '';
+    let createdChat = false;
+    if (!chatId) {
+      const fresh = createCursorChatId(binary);
+      if (fresh) {
+        chatId = fresh;
+        createdChat = true;
+      }
+    }
+
+    const args = [
+      'agent',
+      '--print',
+      '--output-format',
+      'json',
+      '--workspace',
+      task.workspacePath,
+      // Non-interactive trust for PAMC-managed workspaces (sandbox / mission repos)
+      '--trust'
+    ];
+    let requestedModel =
+      typeof task.context?.model === 'string' &&
+      task.context.model.trim() &&
+      task.context.model.trim() !== 'default' &&
+      task.context.model.trim() !== 'auto'
+        ? task.context.model.trim()
+        : '';
+    const requestedEffort =
+      typeof task.context?.reasoningEffort === 'string' &&
+      task.context.reasoningEffort.trim() &&
+      task.context.reasoningEffort.trim() !== 'default'
+        ? task.context.reasoningEffort.trim()
+        : '';
+    if (requestedModel && requestedEffort && !requestedModel.includes('[') && !/-(low|medium|high|xhigh)(-fast)?$/i.test(requestedModel)) {
+      requestedModel = `${requestedModel}[effort=${requestedEffort}]`;
+    }
+    if (requestedModel) {
+      args.push('--model', requestedModel);
+    }
+    if (chatId) {
+      args.push('--resume', chatId);
+    }
     if (process.env.CURSOR_API_KEY) {
       args.push('--api-key', process.env.CURSOR_API_KEY);
     }
@@ -331,14 +462,86 @@ export class CursorAdapter implements IIDEAdapter {
 
     let stdoutData = '';
     let stderrData = '';
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    this.cancelledExecutions.delete(executionId);
+
+    // Baseline dirty set — chỉ report file mới đụng trong lần chạy này
+    const gitBaseline = new Set(listGitPorcelainPaths(task.workspacePath));
+
+    // Pulse BEFORE spawn so UI shows realtime proof immediately (no OOM snapshot first)
+    startPulse({
+      taskId: task.taskId,
+      executionId,
+      provider: 'cursor',
+      pid: null,
+      detail: 'Cursor sắp spawn…'
+    });
+    eventBus.publish('agent.stream_chunk' as any, {
+      sessionId,
+      taskId: task.taskId,
+      provider: 'cursor',
+      kind: 'system',
+      chunk: chatId
+        ? `▶ Cursor ${createdChat ? 'create-chat' : 'resume'} ${chatId}${
+            task.context?.cursorChatName ? ` (“${task.context.cursorChatName}”)` : ''
+          }`
+        : '▶ Cursor đang khởi động agent (chat mới, chưa bind id)…'
+    });
+
+    const publishChat = (raw: string, from: 'stdout' | 'stderr') => {
+      const parsed = parseAgentStreamChunk(raw, from === 'stdout' ? stdoutBuf : stderrBuf);
+      if (from === 'stdout') stdoutBuf = parsed.buffer;
+      else stderrBuf = parsed.buffer;
+      for (const line of parsed.lines) {
+        const text = formatChatLineForWs(line);
+        touchPulse(task.taskId, {
+          chunk: text,
+          pid: this.runningProcesses.get(executionId)?.pid ?? null
+        });
+        eventBus.publish('agent.stream_chunk' as any, {
+          sessionId,
+          taskId: task.taskId,
+          provider: 'cursor',
+          kind: line.kind,
+          toolName: line.toolName,
+          chunk: text
+        });
+      }
+    };
 
     try {
-      const child = spawn(binary, args, { cwd: task.workspacePath });
+      // detached PGID: agent SIGKILL/OOM không kéo theo PAMC server
+      const child = spawn(binary, args, {
+        cwd: task.workspacePath,
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
       this.runningProcesses.set(executionId, child);
+      touchPulse(task.taskId, {
+        pid: child.pid ?? null,
+        chunk: `Cursor agent started (pid=${child.pid ?? '?'})`
+      });
+      eventBus.publish('agent.stream_chunk' as any, {
+        sessionId,
+        taskId: task.taskId,
+        provider: 'cursor',
+        kind: 'system',
+        chunk: `Cursor agent started (pid=${child.pid ?? '?'}) — đang chờ suy nghĩ / tool…`
+      });
+
+      // Heartbeat: only refresh lastActivityAt — do NOT overwrite chat preview
+      const heartbeat = setInterval(() => {
+        touchPulse(task.taskId, { pid: child.pid ?? null });
+      }, 10_000);
+      if (typeof heartbeat.unref === 'function') heartbeat.unref();
+
+      const capAppend = (buf: string, add: string, max = 1_500_000) =>
+        buf.length >= max ? buf : buf + add.slice(0, Math.max(0, max - buf.length));
 
       child.stdout.on('data', (chunk) => {
         const text = chunk.toString();
-        stdoutData += text;
+        stdoutData = capAppend(stdoutData, text);
         queue.push({
           eventId: randomUUID(),
           sessionId,
@@ -346,17 +549,12 @@ export class CursorAdapter implements IIDEAdapter {
           type: 'TEXT',
           content: text
         });
-        eventBus.publish('agent.stream_chunk' as any, {
-          sessionId,
-          taskId: task.taskId,
-          provider: 'cursor',
-          chunk: text
-        });
+        publishChat(text, 'stdout');
       });
 
       child.stderr.on('data', (chunk) => {
         const text = chunk.toString();
-        stderrData += text;
+        stderrData = capAppend(stderrData, text);
         queue.push({
           eventId: randomUUID(),
           sessionId,
@@ -364,61 +562,101 @@ export class CursorAdapter implements IIDEAdapter {
           type: 'TEXT',
           content: text
         });
-        eventBus.publish('agent.stream_chunk' as any, {
-          sessionId,
-          taskId: task.taskId,
-          provider: 'cursor',
-          chunk: text
-        });
+        publishChat(text, 'stderr');
       });
 
-      await new Promise<void>((resolve, reject) => {
-        child.on('close', (code) => {
-          this.runningProcesses.delete(executionId);
-          if (code === 0) {
-            resolve();
-          } else {
-            reject(new Error(`Cursor agent process exited with code ${code}: ${stderrData || stdoutData}`));
-          }
-        });
-        child.on('error', (err) => {
-          this.runningProcesses.delete(executionId);
-          reject(err);
-        });
-      });
-
-      // Independently inspect actual workspace changes via git porcelain
-      let actualChanged: string[] = [];
+      const timeoutMs = Number(process.env.PAMC_CURSOR_TIMEOUT_MS || 20 * 60 * 1000);
+      let exitCode: number | null;
       try {
-        const { stdout: statusOut } = await execFileAsync('git', ['status', '--porcelain'], { cwd: task.workspacePath });
-        const onDisk = statusOut
-          .split('\n')
-          .filter(Boolean)
-          .map((line) => line.substring(3).trim());
-        actualChanged = task.filesAllowed && task.filesAllowed.length > 0
-          ? onDisk.filter((f) => task.filesAllowed!.some((allowed) => f === allowed || f.startsWith(allowed)))
-          : onDisk;
-      } catch {}
+        exitCode = await new Promise<number | null>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            try {
+              child.kill('SIGTERM');
+            } catch {
+              /* ignore */
+            }
+            setTimeout(() => {
+              try {
+                if (!child.killed) child.kill('SIGKILL');
+              } catch {
+                /* ignore */
+              }
+            }, 5_000);
+            this.runningProcesses.delete(executionId);
+            reject(new Error(`Cursor agent timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
 
-      this.executionResults.set(executionId, {
-        success: true,
-        output: stdoutData || stderrData || `Cursor agent task ${task.taskId} finished`,
-        filesChanged: actualChanged
-      });
-    } catch (err: any) {
+          child.on('close', (code) => {
+            clearTimeout(timer);
+            this.runningProcesses.delete(executionId);
+            resolve(code);
+          });
+          child.on('error', (err) => {
+            clearTimeout(timer);
+            this.runningProcesses.delete(executionId);
+            reject(err);
+          });
+        });
+      } finally {
+        clearInterval(heartbeat);
+      }
+
+      // Flush trailing partial JSON line
+      if (stdoutBuf.trim()) publishChat('\n', 'stdout');
+      if (stderrBuf.trim()) publishChat('\n', 'stderr');
+
+      const filesChanged = listChangedFilesViaGit(task.workspacePath, gitBaseline);
+      const chatStamp = chatId ? `\nPAMC_CURSOR_CHAT_ID=${chatId}` : '';
+
+      if (this.cancelledExecutions.has(executionId)) {
+        endPulse(task.taskId, 'DEAD', 'cancelled');
+        this.executionResults.set(executionId, {
+          success: false,
+          output: `${stdoutData || stderrData} [CANCELLED]${chatStamp}`,
+          filesChanged,
+          status: 'CANCELLED'
+        });
+        session.status = 'FAILED';
+        return { executionId, sessionId, taskId: task.taskId, status: 'CANCELLED' };
+      }
+
+      if (exitCode === 0) {
+        endPulse(task.taskId, 'DONE', 'cursor exit 0');
+        this.executionResults.set(executionId, {
+          success: true,
+          output:
+            (stdoutData || stderrData || `Cursor agent task ${task.taskId} finished`) + chatStamp,
+          filesChanged,
+          status: 'COMPLETED'
+        });
+        session.status = 'ACTIVE';
+        return { executionId, sessionId, taskId: task.taskId, status: 'COMPLETED' };
+      }
+
+      endPulse(task.taskId, 'DEAD', `cursor exit ${exitCode}`);
       session.status = 'FAILED';
       this.executionResults.set(executionId, {
         success: false,
-        output: `Cursor agent execution failed: ${err.message}`
+        output: `Cursor agent process exited with code ${exitCode}: ${stderrData || stdoutData}${chatStamp}`,
+        filesChanged,
+        status: 'FAILED'
       });
+      return { executionId, sessionId, taskId: task.taskId, status: 'FAILED' };
+    } catch (err: any) {
+      endPulse(task.taskId, 'DEAD', err.message);
+      session.status = 'FAILED';
+      const chatStamp =
+        typeof task.context?.cursorChatId === 'string' && isCursorChatId(task.context.cursorChatId)
+          ? `\nPAMC_CURSOR_CHAT_ID=${String(task.context.cursorChatId).trim()}`
+          : '';
+      this.executionResults.set(executionId, {
+        success: false,
+        output: `Cursor agent execution failed: ${err.message}${chatStamp}`,
+        filesChanged: listChangedFilesViaGit(task.workspacePath, gitBaseline),
+        status: 'FAILED'
+      });
+      return { executionId, sessionId, taskId: task.taskId, status: 'FAILED' };
     }
-
-    return {
-      executionId,
-      sessionId,
-      taskId: task.taskId,
-      status: session.status === 'FAILED' ? 'FAILED' : 'RUNNING'
-    };
   }
 
   async getSessionStatus(sessionId: string): Promise<AgentSession['status']> {
@@ -446,6 +684,7 @@ export class CursorAdapter implements IIDEAdapter {
   }
 
   async cancelTask(executionId: string): Promise<void> {
+    this.cancelledExecutions.add(executionId);
     const runningProc = this.runningProcesses.get(executionId);
     if (runningProc) {
       try {
@@ -455,7 +694,9 @@ export class CursorAdapter implements IIDEAdapter {
     }
     const result = this.executionResults.get(executionId);
     if (result) {
+      result.success = false;
       result.output += ' [CANCELLED]';
+      result.status = 'CANCELLED';
     }
   }
 

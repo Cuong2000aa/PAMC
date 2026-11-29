@@ -139,7 +139,7 @@ describe('Unit Test: TechnicalPlanner Stack Profiling & DAG Generation', () => {
     assert.deepEqual(plannedTasks[2].dependencyIndices, [1], 'Implementation depends on DB inspection');
   });
 
-  test('decomposeMission SIMPLE yields single Solo Anti task', async () => {
+  test('decomposeMission SIMPLE yields 4-step Solo Anti pipeline', async () => {
     const profile = await planner.analyzeRepository(testRepoDir);
     const simpleMission: Mission = {
       id: 'mission-simple',
@@ -159,9 +159,10 @@ describe('Unit Test: TechnicalPlanner Stack Profiling & DAG Generation', () => {
       updatedAt: Date.now()
     };
     const planned = planner.decomposeMission({ mission: simpleMission, repoProfile: profile });
-    assert.equal(planned.length, 1);
-    assert.ok(planned[0].title.includes('Solo Anti'));
-    assert.equal(planned[0].requiredRole, 'ARCHITECT');
+    assert.equal(planned.length, 4);
+    assert.ok(planned.every((p) => p.title.includes('Solo Anti')));
+    assert.ok(planned.every((p) => p.requiredRole === 'ARCHITECT' || p.requiredRole === 'TECH_LEAD'));
+    assert.deepEqual(planned.map((p) => p.dependencyIndices), [[], [0], [1], [2]]);
   });
 
   test('analyzeRepository + decomposeMission map Flutter stack to MOBILE_DEV / FLUTTER', async () => {
@@ -202,6 +203,10 @@ describe('Unit Test: TechnicalPlanner Stack Profiling & DAG Generation', () => {
       assert.equal(planned[1].requiredRole, 'MOBILE_DEV');
       assert.equal(planned[1].requiredSpecialization, 'FLUTTER');
       assert.ok(planned[1].filesAffected.some((f) => f.startsWith('lib/')));
+      assert.ok(planned[1].filesAffected.includes('pubspec.yaml'));
+      assert.ok(planned[1].filesAffected.includes('pubspec.lock'));
+      assert.ok(planned[1].filesAffected.includes('android/'));
+      assert.ok(planned[1].filesAffected.includes('ios/'));
       assert.equal(planned[2].requiredRole, 'QA_ENG');
       assert.equal(planned[3].requiredRole, 'TECH_LEAD');
     } finally {

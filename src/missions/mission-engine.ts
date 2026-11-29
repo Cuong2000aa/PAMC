@@ -34,6 +34,7 @@ import {
 import { eventBus } from '../core/event-bus.js';
 import type { BrainService } from '../brain/brain-service.js';
 import { ensureMissionBrainContext } from '../brain/anti-brain.js';
+import { resolveMissionPacketDir } from './mission-packet.js';
 
 export class MissionEngine {
   constructor(
@@ -63,6 +64,14 @@ export class MissionEngine {
       throw new Error(`Project ${params.projectId} not found`);
     }
 
+    const initialContext = { ...(params.context || {}) };
+    if (!initialContext.packetDir) {
+      initialContext.packetDir = resolveMissionPacketDir(
+        { id: 'pending', title: params.title, context: initialContext },
+        project.repoPath
+      ).relativeDir;
+    }
+
     const mission = this.missionRepo.create({
       projectId: params.projectId,
       title: params.title,
@@ -73,7 +82,7 @@ export class MissionEngine {
       acceptanceCriteria: params.acceptanceCriteria || [],
       plannedTaskIds: [],
       gitBranch: params.gitBranch || `mission/${params.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30)}`,
-      context: params.context || {}
+      context: initialContext
     });
     // Anti = sole AI brain (Chief of Staff)
     if (this.brainService) {

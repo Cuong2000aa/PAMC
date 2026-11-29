@@ -14,6 +14,7 @@ import {
   extractHardDigestFromPrompt
 } from '../missions/mission-brief.js';
 import { loadProjectConventions } from '../planning/project-scanner.js';
+import { formatGraphifyDigest } from './graphify-reader.js';
 
 export type ProjectMemoryStatus = 'EMPTY' | 'BASELINE' | 'WARMED' | 'STALE';
 
@@ -55,6 +56,15 @@ export interface ProjectMemory {
   lastWarmAt?: number | null;
   warmAgentId?: string | null;
   summary?: string;
+  /** Default Cursor CLI chat to --resume for missions on this project */
+  cursorChatId?: string | null;
+  cursorChatName?: string | null;
+  /** Default Antigravity conversation id for missions on this project */
+  antigravityConversationId?: string | null;
+  /** Per-workspace Antigravity conversation ids (keyed by resolved repoPath / targetRepoPath) */
+  antigravityConversationsByPath?: Record<string, string>;
+  /** Bounded Graphify code map digest from graphify-out/GRAPH_REPORT.md when present */
+  graphifyDigest?: string;
 }
 
 export function emptyProjectMemory(repoPath: string): ProjectMemory {
@@ -138,7 +148,8 @@ export async function harvestProjectMemoryBaseline(repoPath: string): Promise<Pr
     glossary: [],
     lastWarmAt: Date.now(),
     warmAgentId: 'pamc_harvest',
-    summary
+    summary,
+    graphifyDigest: formatGraphifyDigest(repoPath) || undefined
   };
 }
 
@@ -346,6 +357,9 @@ export function formatProjectMemoryForPrompt(memory: ProjectMemory): string {
   }
   if (memory.rulesDigest) {
     lines.push('', '### Cached HARD rules digest', memory.rulesDigest.slice(0, 8000));
+  }
+  if (memory.graphifyDigest) {
+    lines.push('', '### Graphify Code Map', memory.graphifyDigest.slice(0, 2600));
   }
   if (memory.status === 'STALE') {
     lines.push(

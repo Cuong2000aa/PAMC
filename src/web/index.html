@@ -30,10 +30,12 @@
           },
           fontFamily: {
             sans: ['"Plus Jakarta Sans"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+            serif: ['"Newsreader"', 'Georgia', 'serif'],
             mono: ['"IBM Plex Mono"', 'ui-monospace', 'monospace']
           },
           boxShadow: {
-            soft: '0 1px 2px rgba(28, 25, 23, 0.04), 0 8px 24px rgba(28, 25, 23, 0.06)'
+            soft: '0 1px 2px rgba(28, 25, 23, 0.05), 0 8px 24px rgba(28, 25, 23, 0.07)',
+            sheet: '0 2px 6px rgba(28, 25, 23, 0.05), 0 20px 44px -14px rgba(28, 25, 23, 0.14), 5px 5px 0 0 #E8E2D2, 10px 10px 0 0 rgba(229, 223, 208, 0.6)'
           },
           borderRadius: {
             card: '12px'
@@ -44,7 +46,7 @@
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <style>
     :root {
@@ -62,20 +64,166 @@
       background-clip: padding-box;
     }
     html.dark ::-webkit-scrollbar-thumb { background: rgba(156, 163, 175, 0.35); background-clip: padding-box; border: 2px solid transparent; }
+    .nav-item, .top-pill {
+      backface-visibility: hidden;
+    }
     .nav-item {
-      border-left: 3px solid transparent;
-      border-radius: 10px;
+      border: 1.5px solid transparent;
+      border-radius: 9px;
+      transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.12s ease, border-color 0.12s ease;
+    }
+    .nav-item:hover {
+      background-color: #EFEAD9;
+      border-color: rgba(28, 25, 23, 0.25);
+      transform: translateX(2px);
     }
     .nav-item.active {
-      background-color: #E8F0E4;
-      color: #4A6346;
-      border-left-color: #5F7A5A;
+      background-color: #D5EAC9;
+      color: #1C1917;
+      border: 1.5px solid #1C1917;
+      box-shadow: 2px 2px 0 #1C1917;
       font-weight: 600;
+      transform: none;
+    }
+    html.dark .nav-item:hover {
+      background-color: rgba(30, 41, 59, 0.8);
+      border-color: rgba(148, 163, 184, 0.25);
     }
     html.dark .nav-item.active {
-      background-color: rgba(95, 122, 90, 0.18);
-      color: #a7c4a3;
-      border-left-color: #5F7A5A;
+      background-color: rgba(95, 122, 90, 0.24);
+      color: #c3dfc0;
+      border-color: #5F7A5A;
+      box-shadow: 2px 2px 0 #020617;
+    }
+    /* Top pill tabs (designed-to-scale style) */
+    .top-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      border-radius: 9px;
+      border: 1.5px solid transparent;
+      color: #57534E;
+      transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.12s ease, border-color 0.12s ease;
+    }
+    .top-pill:hover {
+      background-color: #EFEAD9;
+      border-color: rgba(28, 25, 23, 0.35);
+      transform: translate3d(0, -1px, 0);
+    }
+    .top-pill:active {
+      transform: translate3d(0, 1px, 0);
+    }
+    .top-pill.active {
+      background-color: #D5EAC9;
+      color: #1C1917;
+      border: 1.5px solid #1C1917;
+      box-shadow: 2px 2px 0 #1C1917;
+      font-weight: 600;
+    }
+    html.dark .top-pill { color: #94a3b8; }
+    html.dark .top-pill.active {
+      background-color: rgba(95, 122, 90, 0.28);
+      color: #d1ead0;
+      border-color: #5F7A5A;
+      box-shadow: 2px 2px 0 #020617;
+    }
+    /* Desk backdrop & tactile Paper Sheet */
+    #main-content {
+      scroll-behavior: smooth;
+    }
+    .paper-desk {
+      background-color: #F3EFE0;
+      background-image:
+        radial-gradient(rgba(28, 25, 23, 0.08) 1px, transparent 1px);
+      background-size: 18px 18px;
+    }
+    html.dark .paper-desk {
+      background-color: #020617;
+      background-image:
+        radial-gradient(rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+      background-size: 20px 20px;
+    }
+    .paper-sheet {
+      position: relative;
+      contain: layout style;
+      background-color: #FFFEF9;
+      border: 1.5px solid #1C1917;
+      border-radius: 14px;
+      box-shadow: 4px 4px 0 #1C1917;
+    }
+    .paper-sheet::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 4px;
+      border-radius: 12px 12px 0 0;
+      background: linear-gradient(90deg, #5F7A5A 0%, #98C287 50%, #F2C18D 100%);
+    }
+    html.dark .paper-sheet {
+      background-color: #0f172a;
+      background-image: none;
+      border-color: #334155;
+      box-shadow: 4px 4px 0 #020617;
+    }
+    .paper-sheet h1 {
+      font-family: "Newsreader", Georgia, serif;
+      letter-spacing: -0.015em;
+    }
+    /* Tactile paper cards & buttons across all screens (crisp text, zero subpixel blur) */
+    html:not(.dark) #screen-container .rounded-2xl.border,
+    html:not(.dark) #screen-container .rounded-xl.border {
+      border-color: #1C1917 !important;
+      border-width: 1.5px !important;
+      box-shadow: 2px 2px 0 #1C1917;
+    }
+    html:not(.dark) button:not(.no-paper-btn) {
+      border: 1.5px solid #1C1917 !important;
+      box-shadow: 2px 2px 0 #1C1917;
+      transition: transform 0.1s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.12s ease;
+    }
+    html:not(.dark) button:not(.no-paper-btn):hover:not(:disabled) {
+      transform: translate(-1px, -1px);
+    }
+    html:not(.dark) button:not(.no-paper-btn):active:not(:disabled) {
+      transform: translate(2px, 2px);
+      box-shadow: 0 0 0 #1C1917;
+    }
+    html:not(.dark) #modal-content {
+      border: 1.5px solid #1C1917 !important;
+      box-shadow: 5px 5px 0 #1C1917;
+      will-change: transform, opacity;
+      animation: paperPop 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    /* Screen & staggered card entrance animations (pure transform3d + opacity) */
+    @keyframes paperEnter {
+      from { opacity: 0; transform: translate3d(0, 10px, 0); }
+      to { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+    @keyframes paperPop {
+      from { opacity: 0; transform: scale3d(0.96, 0.96, 1) translate3d(0, 8px, 0); }
+      to { opacity: 1; transform: scale3d(1, 1, 1) translate3d(0, 0, 0); }
+    }
+    @keyframes logoFloat {
+      0%, 100% { transform: translate3d(0, 0, 0); }
+      50% { transform: translate3d(0, -2.5px, 0); }
+    }
+    .paper-enter > * {
+      animation: paperEnter 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+      will-change: transform, opacity;
+    }
+    .paper-enter > *:nth-child(2) { animation-delay: 28ms; }
+    .paper-enter > *:nth-child(3) { animation-delay: 56ms; }
+    .paper-enter > *:nth-child(4) { animation-delay: 84ms; }
+    .paper-enter > *:nth-child(5) { animation-delay: 112ms; }
+    .paper-enter > *:nth-child(n+6) { animation-delay: 140ms; }
+    .logo-float {
+      will-change: transform;
+      animation: logoFloat 3.2s ease-in-out infinite;
     }
     .paper-grid {
       background-image:
@@ -97,76 +245,253 @@
       background: #020617;
       border-color: #1e293b;
     }
+    /* Control-Plane Horizontal Pipeline Motion */
+    @keyframes pamc-beam-flow {
+      0% { transform: translateX(-120%); opacity: 0.25; }
+      50% { opacity: 1; }
+      100% { transform: translateX(260%); opacity: 0.25; }
+    }
+    @keyframes pamc-flow-dot {
+      0% { transform: translateX(-6px); opacity: 0; }
+      20% { opacity: 1; }
+      80% { opacity: 1; }
+      100% { transform: translateX(28px); opacity: 0; }
+    }
+    @keyframes pamc-stage-glow {
+      0%, 100% { box-shadow: 0 4px 14px -4px rgba(217, 119, 6, 0.28), 0 0 0 0 rgba(217, 119, 6, 0.32); }
+      50% { box-shadow: 0 6px 18px -4px rgba(217, 119, 6, 0.42), 0 0 0 5px rgba(217, 119, 6, 0); }
+    }
+    @keyframes pamc-radar-ping {
+      0% { transform: scale(1); opacity: 0.65; }
+      80%, 100% { transform: scale(1.75); opacity: 0; }
+    }
+    .pamc-pipeline-panel {
+      background-color: #FAF7EE;
+      background-image: radial-gradient(rgba(28, 25, 23, 0.06) 1px, transparent 1px);
+      background-size: 16px 16px;
+      border: 1px solid rgba(28, 25, 23, 0.14);
+      border-radius: 16px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 4px 16px -6px rgba(28, 25, 23, 0.08);
+    }
+    html.dark .pamc-pipeline-panel {
+      background-color: #0b1220;
+      background-image: radial-gradient(rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+      border-color: #1e293b;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    }
+    .pamc-stage-card {
+      box-shadow: 0 2px 6px -2px rgba(28, 25, 23, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+    }
+    .pamc-stage-card:hover {
+      transform: translateY(-3px);
+      box-shadow: 0 10px 20px -8px rgba(28, 25, 23, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    }
+    .pamc-stage-running {
+      animation: pamc-stage-glow 1.9s ease-in-out infinite;
+    }
+    .pamc-beam-flow {
+      animation: pamc-beam-flow 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+    .pamc-flow-dot {
+      animation: pamc-flow-dot 2.4s ease-in-out infinite;
+    }
+    .pamc-radar-ping {
+      animation: pamc-radar-ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .pamc-stage-running,
+      .pamc-beam-flow,
+      .pamc-flow-dot,
+      .pamc-radar-ping {
+        animation: none !important;
+      }
+      .pamc-stage-card {
+        transition: none !important;
+      }
+    }
+    @keyframes pamc-ring-pulse {
+      0% { transform: scale3d(1, 1, 1); opacity: 0.45; }
+      70% { transform: scale3d(1.04, 1.08, 1); opacity: 0; }
+      100% { transform: scale3d(1.04, 1.08, 1); opacity: 0; }
+    }
+    @keyframes pamc-sheen-slide {
+      0% { transform: translate3d(-120%, 0, 0); }
+      100% { transform: translate3d(220%, 0, 0); }
+    }
+    .pamc-pipe-arrow {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 1.25rem;
+      color: rgba(148, 163, 184, 0.55);
+      transition: color 0.2s ease;
+    }
+    .pamc-pipe-arrow.is-active {
+      color: #0284c7;
+      will-change: transform, opacity;
+      animation: pamc-arrow-flow 0.95s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+    }
+    .pamc-pipe-card.is-running {
+      position: relative;
+    }
+    .pamc-pipe-card.is-running::after {
+      content: '';
+      position: absolute;
+      inset: -3px;
+      border-radius: inherit;
+      border: 2px solid rgba(56, 189, 248, 0.7);
+      pointer-events: none;
+      will-change: transform, opacity;
+      animation: pamc-ring-pulse 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+    }
+    .pamc-gantt-live {
+      position: relative;
+      overflow: hidden;
+      background-color: #34d399;
+    }
+    .pamc-gantt-live::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      width: 45%;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+      will-change: transform;
+      animation: pamc-sheen-slide 1.3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+    /* Tactile Paper Tooltip (120Hz GPU transform3d + opacity) */
+    #pamc-tooltip {
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 9999;
+      max-width: 280px;
+      padding: 6px 10px;
+      font-size: 11px;
+      line-height: 1.4;
+      font-weight: 500;
+      color: #1C1917;
+      background-color: #FFFEF9;
+      border: 1.5px solid #1C1917;
+      border-radius: 8px;
+      box-shadow: 2.5px 2.5px 0 #1C1917;
+      pointer-events: none;
+      opacity: 0;
+      will-change: transform, opacity;
+      transition: opacity 0.14s cubic-bezier(0.16, 1, 0.3, 1), transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    html.dark #pamc-tooltip {
+      color: #e2e8f0;
+      background-color: #1e293b;
+      border-color: #475569;
+      box-shadow: 2.5px 2.5px 0 #020617;
+    }
   </style>
 </head>
 <body class="bg-paper dark:bg-slate-950 text-ink dark:text-slate-100 min-h-screen flex flex-col font-sans antialiased selection:bg-sage selection:text-white">
 
   <!-- TOP HEADER -->
-  <header class="h-14 border-b border-line dark:border-slate-800 bg-surface/95 dark:bg-slate-900/90 backdrop-blur px-4 flex items-center justify-between sticky top-0 z-50">
-    <div class="flex items-center gap-3">
-      <div class="w-8 h-8 rounded-xl bg-sage flex items-center justify-center font-bold text-white shadow-soft">
-        <i class="fa-solid fa-satellite-dish text-sm"></i>
+  <header class="h-16 border-b-[1.5px] border-ink dark:border-slate-800 bg-surface/95 dark:bg-slate-900/90 backdrop-blur px-5 flex items-center justify-between sticky top-0 z-50 gap-4">
+    <div class="flex items-center gap-4 min-w-0">
+      <div class="flex items-center gap-2.5 shrink-0">
+        <button type="button" onclick="document.getElementById('pamc-sidebar')?.classList.toggle('hidden')" title="Mở / Ẩn menu Nâng cao" class="w-8 h-8 rounded-lg bg-paper-2 dark:bg-slate-800 hover:bg-line dark:hover:bg-slate-700 text-ink dark:text-slate-200 flex items-center justify-center">
+          <i class="fa-solid fa-bars text-xs"></i>
+        </button>
+        <div class="w-8 h-8 rounded-lg bg-[#D5EAC9] dark:bg-sage border-[1.5px] border-ink dark:border-slate-700 flex items-center justify-center font-bold text-ink dark:text-white shadow-[2px_2px_0_#1C1917] logo-float">
+          <i class="fa-solid fa-diagram-project text-xs"></i>
+        </div>
+        <span class="font-bold text-sm tracking-tight text-ink dark:text-white font-mono">PAMC</span>
       </div>
-      <div class="flex items-center gap-2">
-        <span class="font-bold text-sm tracking-tight text-ink dark:text-white">PAMC</span>
-        <span class="text-[10px] text-muted dark:text-slate-400 font-medium px-2 py-0.5 rounded-full bg-paper-2 dark:bg-slate-800 border border-line dark:border-slate-700">Mission Control</span>
-      </div>
+
+      <nav class="hidden lg:flex items-center gap-1.5 pl-4 border-l border-line dark:border-slate-800 py-1">
+        <a href="#missions" data-screen="missions" data-tip="Trung tâm điều phối Mission, theo dõi pipeline đa agent và cổng duyệt" class="nav-item top-pill active shrink-0 whitespace-nowrap">
+          <i class="fa-solid fa-sitemap w-3.5 text-center text-amber-600 dark:text-amber-400"></i> <span>Mission Control</span>
+        </a>
+        <a href="#projects" data-screen="projects" data-tip="Quản lý danh sách dự án, Project Memory và scan thư mục repo" class="nav-item top-pill shrink-0 whitespace-nowrap">
+          <i class="fa-solid fa-folder-tree w-3.5 text-center text-emerald-700 dark:text-emerald-400"></i> <span>Dự án</span>
+        </a>
+        <a href="#task-board" data-screen="task-board" data-tip="Xem toàn bộ task theo trạng thái READY, RUNNING, REVIEW, DONE" class="nav-item top-pill shrink-0 whitespace-nowrap">
+          <i class="fa-solid fa-table-columns w-3.5 text-center"></i> <span>Bảng Task</span>
+        </a>
+        <a href="#chat" data-screen="chat" data-tip="Khung Chat riêng như IDE: chọn Anti hoặc Cursor để trao đổi, đính kèm tài liệu và ra lệnh tạo/chạy Mission" class="nav-item top-pill shrink-0 whitespace-nowrap">
+          <i class="fa-solid fa-comments w-3.5 text-center text-indigo-600 dark:text-indigo-400"></i> <span>Chat</span>
+        </a>
+        <a href="#git" data-screen="git" data-tip="Kiểm tra nhánh Git, diff thay đổi và lịch sử commit của dự án" class="nav-item top-pill shrink-0 whitespace-nowrap">
+          <i class="fa-brands fa-git-alt w-3.5 text-center text-orange-600 dark:text-orange-400"></i> <span>Git &amp; Branch</span>
+        </a>
+        <a href="#pull-requests" data-screen="pull-requests" data-tip="Quản lý Pull / Merge Request và kiểm tra điều kiện trước khi đẩy code" class="nav-item top-pill shrink-0 whitespace-nowrap">
+          <i class="fa-solid fa-code-pull-request w-3.5 text-center"></i> <span>Pull / Merge</span>
+        </a>
+        <a href="#integrations" data-screen="integrations" data-tip="Kết nối Antigravity, Cursor, Claude Code và đồng bộ phiên làm việc từ IDE" class="nav-item top-pill shrink-0 whitespace-nowrap">
+          <i class="fa-solid fa-plug w-3.5 text-center"></i> <span>Bot &amp; IDE</span>
+        </a>
+      </nav>
     </div>
 
-    <!-- System Status & Controls -->
-    <div class="flex items-center gap-3 text-xs">
-      <div id="ws-indicator" class="flex items-center gap-2 px-2.5 py-1 rounded-full bg-sage-soft dark:bg-emerald-500/10 border border-sage/25 dark:border-emerald-500/20 text-sage-deep dark:text-emerald-400">
+    <!-- System Status & Controls (compact so nav tabs never feel cramped) -->
+    <div class="flex items-center gap-2 text-xs shrink-0">
+      <div id="ws-indicator" data-tip="Trạng thái kết nối Realtime WebSocket với PAMC Server" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sage-soft dark:bg-emerald-500/10 border-[1.5px] border-ink/70 dark:border-emerald-500/30 text-sage-deep dark:text-emerald-400 font-medium">
         <span class="w-2 h-2 rounded-full bg-sage dark:bg-emerald-400 animate-pulse"></span>
-        <span id="ws-status-text">Đã kết nối Realtime</span>
+        <span id="ws-status-text" class="hidden xl:inline">Realtime</span>
       </div>
 
-      <button onclick="shutdownServer()" title="Tắt PAMC Server" class="px-2.5 py-1.5 rounded-xl bg-peach-soft dark:bg-rose-500/15 hover:bg-rose-600 text-peach-ink dark:text-rose-400 hover:text-white border border-rose-200/80 dark:border-rose-500/30 transition flex items-center gap-1.5 font-semibold">
-        <i class="fa-solid fa-power-off"></i> <span>Tắt Server</span>
+      <button onclick="shutdownServer()" title="Tắt an toàn PAMC Server và đóng SQLite database" class="w-8 h-8 rounded-lg bg-peach-soft dark:bg-rose-500/15 hover:bg-rose-600 text-peach-ink dark:text-rose-400 hover:text-white flex items-center justify-center">
+        <i class="fa-solid fa-power-off text-xs"></i>
       </button>
 
-      <button id="theme-toggle" class="p-2 rounded-xl bg-paper-2 dark:bg-slate-800 hover:bg-line dark:hover:bg-slate-700 text-ink/75 dark:text-slate-300 transition border border-line dark:border-slate-700" title="Đổi theme">
-        <i class="fa-solid fa-moon text-sm" id="theme-toggle-icon"></i>
+      <button id="theme-toggle" class="w-8 h-8 rounded-lg bg-paper-2 dark:bg-slate-800 hover:bg-line dark:hover:bg-slate-700 text-ink/80 dark:text-slate-300 flex items-center justify-center" title="Chuyển đổi giao diện Sáng (Giấy) / Tối (Dark Mode)">
+        <i class="fa-solid fa-moon text-xs" id="theme-toggle-icon"></i>
       </button>
 
-      <div onclick="showLoginModal()" class="flex items-center gap-2 pl-3 border-l border-line dark:border-slate-800 cursor-pointer hover:opacity-80 transition" title="Đổi tài khoản / Đăng nhập">
-        <div class="w-7 h-7 rounded-full bg-sage flex items-center justify-center font-bold text-white text-xs">
-          <i class="fa-solid fa-user-shield text-xs"></i>
-        </div>
-        <div class="text-left">
-          <div class="font-semibold text-ink/90 dark:text-slate-200">Admin Operator</div>
-          <div class="text-[10px] text-sage-deep dark:text-brand-400">Phiên đăng nhập</div>
-        </div>
-      </div>
+      <button onclick="showLoginModal()" class="h-8 px-2.5 rounded-lg bg-surface dark:bg-slate-800 hover:bg-paper-2 dark:hover:bg-slate-700 flex items-center gap-1.5 text-ink dark:text-slate-200 font-medium" title="Thông tin phiên đăng nhập / Đổi tài khoản">
+        <i class="fa-solid fa-user-shield text-xs text-sage-deep dark:text-brand-400"></i>
+        <span class="hidden sm:inline text-[11px]">Admin</span>
+      </button>
     </div>
   </header>
 
   <!-- MAIN APPLICATION SHELL -->
   <div class="flex-1 flex overflow-hidden">
 
-    <!-- SIDEBAR NAVIGATION -->
-    <aside class="w-64 border-r border-line dark:border-slate-800 bg-surface dark:bg-slate-900/60 flex flex-col flex-shrink-0 select-none">
-      <div class="px-4 pt-4 pb-2 text-[10px] font-bold text-muted dark:text-slate-400 uppercase tracking-[0.14em]">Điều phối</div>
+    <!-- SIDEBAR NAVIGATION (Nâng cao / Hệ thống — mặc định ẩn để tập trung không gian làm việc) -->
+    <aside id="pamc-sidebar" class="hidden w-52 border-r-[1.5px] border-ink/80 dark:border-slate-800 bg-surface/95 dark:bg-slate-900/60 flex flex-col flex-shrink-0 select-none">
+      <div class="px-4 pt-4 pb-2 flex items-center justify-between text-[10px] font-bold text-muted dark:text-slate-400 uppercase tracking-[0.14em]">
+        <span><i class="fa-regular fa-compass mr-1"></i> Hệ thống</span>
+        <span class="font-mono text-[9px] px-1.5 py-0.5 rounded bg-paper-2 dark:bg-slate-800 border border-ink/20 dark:border-slate-700">INDEX</span>
+      </div>
       <nav class="flex-1 overflow-y-auto space-y-0.5 px-2.5 text-[13px]">
-        <a href="#missions" data-screen="missions" class="nav-item flex items-center gap-3 px-3 py-2.5 hover:bg-paper-2 dark:hover:bg-slate-800 text-ink/80 dark:text-slate-300 transition active">
-          <i class="fa-solid fa-sitemap w-4 text-center text-amber-600 dark:text-amber-400"></i> <span>Mission Control</span>
-        </a>
-        <a href="#projects" data-screen="projects" class="nav-item flex items-center gap-3 px-3 py-2.5 hover:bg-paper-2 dark:hover:bg-slate-800 text-ink/80 dark:text-slate-300 transition">
-          <i class="fa-solid fa-folder-tree w-4 text-center text-emerald-700 dark:text-emerald-400"></i> <span>Dự án</span>
-        </a>
-        <a href="#task-board" data-screen="task-board" class="nav-item flex items-center gap-3 px-3 py-2.5 hover:bg-paper-2 dark:hover:bg-slate-800 text-ink/80 dark:text-slate-300 transition">
-          <i class="fa-solid fa-table-columns w-4 text-center"></i> <span>Bảng Task</span>
-        </a>
-        <a href="#git" data-screen="git" class="nav-item flex items-center gap-3 px-3 py-2.5 hover:bg-paper-2 dark:hover:bg-slate-800 text-ink/80 dark:text-slate-300 transition">
-          <i class="fa-brands fa-git-alt w-4 text-center text-orange-600 dark:text-orange-400"></i> <span>Git &amp; Branch</span>
-        </a>
-        <a href="#pull-requests" data-screen="pull-requests" class="nav-item flex items-center gap-3 px-3 py-2.5 hover:bg-paper-2 dark:hover:bg-slate-800 text-ink/80 dark:text-slate-300 transition">
-          <i class="fa-solid fa-code-pull-request w-4 text-center"></i> <span>Pull / Merge Request</span>
-        </a>
-        <a href="#integrations" data-screen="integrations" class="nav-item flex items-center gap-3 px-3 py-2.5 hover:bg-paper-2 dark:hover:bg-slate-800 text-ink/80 dark:text-slate-300 transition">
-          <i class="fa-solid fa-plug w-4 text-center"></i> <span>Bot &amp; IDE</span>
-        </a>
+        <div class="lg:hidden space-y-0.5 pb-2 mb-2 border-b border-line dark:border-slate-800/80">
+          <a href="#missions" data-screen="missions" class="nav-item flex items-center gap-2.5 px-3 py-2 text-ink/85 dark:text-slate-300 active">
+            <i class="fa-solid fa-sitemap w-4 text-center text-amber-600 dark:text-amber-400"></i> <span>Mission Control</span>
+          </a>
+          <a href="#projects" data-screen="projects" class="nav-item flex items-center gap-2.5 px-3 py-2 text-ink/85 dark:text-slate-300">
+            <i class="fa-solid fa-folder-tree w-4 text-center text-emerald-700 dark:text-emerald-400"></i> <span>Dự án</span>
+          </a>
+          <a href="#task-board" data-screen="task-board" class="nav-item flex items-center gap-2.5 px-3 py-2 text-ink/85 dark:text-slate-300">
+            <i class="fa-solid fa-table-columns w-4 text-center"></i> <span>Bảng Task</span>
+          </a>
+          <a href="#chat" data-screen="chat" class="nav-item flex items-center gap-2.5 px-3 py-2 text-ink/85 dark:text-slate-300">
+            <i class="fa-solid fa-comments w-4 text-center text-indigo-600 dark:text-indigo-400"></i> <span>Chat</span>
+          </a>
+          <a href="#git" data-screen="git" class="nav-item flex items-center gap-2.5 px-3 py-2 text-ink/85 dark:text-slate-300">
+            <i class="fa-brands fa-git-alt w-4 text-center text-orange-600 dark:text-orange-400"></i> <span>Git &amp; Branch</span>
+          </a>
+          <a href="#pull-requests" data-screen="pull-requests" class="nav-item flex items-center gap-2.5 px-3 py-2 text-ink/85 dark:text-slate-300">
+            <i class="fa-solid fa-code-pull-request w-4 text-center"></i> <span>Pull / Merge</span>
+          </a>
+          <a href="#integrations" data-screen="integrations" class="nav-item flex items-center gap-2.5 px-3 py-2 text-ink/85 dark:text-slate-300">
+            <i class="fa-solid fa-plug w-4 text-center"></i> <span>Bot &amp; IDE</span>
+          </a>
+        </div>
 
-        <details class="pt-3 mt-3 border-t border-line dark:border-slate-800/80" open>
+        <details open>
           <summary class="px-3 py-1.5 text-[10px] font-bold text-muted/80 dark:text-slate-500 uppercase tracking-[0.14em] cursor-pointer hover:text-ink/75 dark:hover:text-slate-300 select-none">
             Nâng cao
           </summary>
@@ -207,9 +532,26 @@
     </aside>
 
     <!-- MAIN VIEW CONTAINER -->
-    <main id="main-content" class="flex-1 overflow-y-auto p-6 md:p-8 bg-paper dark:bg-slate-950 paper-grid">
-      <div id="screen-container" class="max-w-7xl mx-auto space-y-6">
-        <!-- Content will be rendered here dynamically based on route -->
+    <main id="main-content" class="flex-1 overflow-y-auto p-2 md:p-3 lg:p-4 paper-desk">
+      <div class="w-full max-w-[1680px] mx-auto paper-sheet p-3 md:p-4 lg:p-5 min-h-[calc(100vh-5.5rem)] flex flex-col">
+        <div id="pamc-quota-alert" class="hidden mb-4 p-3.5 rounded-xl bg-[#FDE4C8] dark:bg-amber-900/40 border-[1.5px] border-ink dark:border-amber-500/50 shadow-[3px_3px_0_#1C1917] flex items-start justify-between gap-3 text-xs">
+          <div class="flex items-start gap-2.5">
+            <i class="fa-solid fa-triangle-exclamation text-rose-600 dark:text-amber-400 text-base mt-0.5 animate-pulse"></i>
+            <div class="space-y-1">
+              <div id="pamc-quota-alert-title" class="font-bold text-ink dark:text-amber-200">Cảnh báo hết hạn mức (Quota / Rate Limit)</div>
+              <div id="pamc-quota-alert-body" class="text-ink/85 dark:text-slate-200 whitespace-pre-wrap"></div>
+              <div id="pamc-quota-alert-actions" class="pt-1 flex flex-wrap gap-2"></div>
+            </div>
+          </div>
+          <button type="button" onclick="dismissQuotaAlert()" class="px-2 py-0.5 rounded bg-surface dark:bg-slate-800 text-[11px] font-semibold shrink-0" title="Đóng cảnh báo">Đóng</button>
+        </div>
+        <div class="flex items-center justify-between border-b border-dashed border-line dark:border-slate-800 pb-2 mb-3 text-[11px] font-mono text-muted dark:text-slate-400">
+          <span>PAMC · FIELD SHEET</span>
+          <span>LOCAL WORKSPACE CONTROL</span>
+        </div>
+        <div id="screen-container" class="space-y-4 flex-1 flex flex-col min-h-0">
+          <!-- Content will be rendered here dynamically based on route -->
+        </div>
       </div>
     </main>
   </div>
@@ -222,6 +564,7 @@
   </div>
 
   <!-- CLIENT-SIDE CONTROLLER SCRIPT -->
+  <script src="/pipeline.js"></script>
   <script>
     // State store
     const state = {
@@ -234,15 +577,55 @@
       locks: [],
       gitStatus: null,
       integrations: [],
-      auditLogs: []
+      auditLogs: [],
+      pulsesByTask: {},
+      liveStreamLines: [] // chat-like Live Agent Stream (survives re-render)
     };
+
+    function showQuotaAlert(payload) {
+      const box = document.getElementById('pamc-quota-alert');
+      const titleEl = document.getElementById('pamc-quota-alert-title');
+      const bodyEl = document.getElementById('pamc-quota-alert-body');
+      const actEl = document.getElementById('pamc-quota-alert-actions');
+      if (!box || !bodyEl) return;
+      const provider = payload?.provider === 'antigravity' ? 'Antigravity' : payload?.provider === 'cursor' ? 'Cursor' : (payload?.provider || 'Agent');
+      if (titleEl) titleEl.textContent = `⚠️ ${provider} hết hạn mức (Quota / Rate Limit)`;
+      bodyEl.textContent = [payload?.summary, payload?.detail ? `Chi tiết: ${String(payload.detail).slice(0, 220)}` : ''].filter(Boolean).join('\n');
+      if (actEl) {
+        const btns = [];
+        if (payload?.missionId) {
+          btns.push(`<button type="button" onclick="openMissionDetail('${payload.missionId}')" class="px-2.5 py-1 rounded-lg bg-surface dark:bg-slate-800 text-[11px] font-semibold">Mở Mission tạm dừng →</button>`);
+        }
+        if (state.currentScreen === 'chat') {
+          const alt = payload?.provider === 'antigravity' ? 'agent-cursor' : 'agent-antigravity';
+          const altLabel = alt === 'agent-cursor' ? 'Cursor' : 'Antigravity';
+          btns.push(`<button type="button" onclick="projectChatState.agentId='${alt}'; dismissQuotaAlert(); renderCurrentScreen();" class="px-2.5 py-1 rounded-lg bg-[#D5EAC9] dark:bg-sage text-[11px] font-semibold">Đổi sang ${altLabel}</button>`);
+        }
+        actEl.innerHTML = btns.join('');
+      }
+      box.classList.remove('hidden');
+      try {
+        if (window.Notification && Notification.permission === 'granted') {
+          new Notification(`PAMC: ${provider} hết hạn mức`, { body: payload?.summary || 'Cần đổi model hoặc chuyển agent.' });
+        }
+      } catch {}
+    }
+
+    function dismissQuotaAlert() {
+      document.getElementById('pamc-quota-alert')?.classList.add('hidden');
+    }
 
     // WebSocket connection
     let ws;
     let wsReconnectTimeout;
-    function initWebSocket() {
+    async function initWebSocket() {
       if (wsReconnectTimeout) clearTimeout(wsReconnectTimeout);
-      const token = localStorage.getItem('pamc_token');
+      let token = localStorage.getItem('pamc_token');
+      if (!token) {
+        if (await tryLocalAutoLogin()) {
+          token = localStorage.getItem('pamc_token');
+        }
+      }
       if (!token) {
         document.getElementById('ws-status-text').textContent = 'Cần đăng nhập';
         document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400';
@@ -273,20 +656,56 @@
           if (envelope.type === 'CONNECTED') {
             document.getElementById('ws-status-text').textContent = 'Đã kết nối Realtime';
             document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400';
-            refreshData();
+            scheduleRefreshData(200);
             return;
           }
           if (envelope.type === 'agent.stream_chunk' && envelope.payload) {
             handleStreamChunk(envelope.payload);
             return;
           }
-          console.log('[PAMC WS Event]', envelope);
-          refreshData();
+          if (envelope.type === 'agent.quota_exhausted' && envelope.payload) {
+            showQuotaAlert(envelope.payload);
+            scheduleRefreshData(200);
+            return;
+          }
+          if (envelope.type === 'execution.pulse' && envelope.payload) {
+            const p = envelope.payload;
+            if (p.taskId) {
+              state.pulsesByTask[p.taskId] = p;
+              updatePulseBadgesInDom();
+            }
+            return;
+          }
+          // Noisy / non-UI — không full re-render (tránh giật trang)
+          if (
+            envelope.type === 'agent.heartbeat' ||
+            envelope.type === 'lock.acquired' ||
+            envelope.type === 'lock.released' ||
+            envelope.type === 'lock.conflict'
+          ) {
+            return;
+          }
+          if (envelope.type === 'task.zombie_detected') {
+            handleStreamChunk({
+              provider: 'system',
+              kind: 'system',
+              chunk: `⚠ Zombie: ${envelope.payload?.reason || envelope.payload?.taskId || 'task chết'}`
+            });
+            scheduleRefreshData(400);
+            return;
+          }
+          // Task/mission/agent status — debounce gộp nhiều event thành 1 render
+          scheduleRefreshData(900);
         } catch {}
       };
 
-      ws.onclose = (event) => {
+      ws.onclose = async (event) => {
         if (event.code === 4001) {
+          if (await tryLocalAutoLogin()) {
+            initWebSocket();
+            refreshData();
+            return;
+          }
           document.getElementById('ws-status-text').textContent = 'Hết phiên đăng nhập';
           document.getElementById('ws-indicator').className = 'flex items-center gap-2 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400';
           showLoginModal('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
@@ -298,8 +717,30 @@
       };
     }
 
+    let localAutoLoginPromise = null;
+    async function tryLocalAutoLogin() {
+      if (localAutoLoginPromise) return localAutoLoginPromise;
+      localAutoLoginPromise = (async () => {
+        try {
+          const res = await fetch('/api/auth/local-session', { method: 'POST' });
+          if (!res.ok) return false;
+          const data = await res.json();
+          if (data && data.token) {
+            localStorage.setItem('pamc_token', data.token);
+            return true;
+          }
+          return false;
+        } catch {
+          return false;
+        } finally {
+          localAutoLoginPromise = null;
+        }
+      })();
+      return localAutoLoginPromise;
+    }
+
     // API Helper with Token Authentication
-    async function api(path, options = {}) {
+    async function api(path, options = {}, _retried = false) {
       const token = localStorage.getItem('pamc_token');
       try {
         const res = await fetch(path, {
@@ -311,6 +752,9 @@
           }
         });
         if (res.status === 401) {
+          if (!_retried && (await tryLocalAutoLogin())) {
+            return api(path, options, true);
+          }
           showLoginModal('Authentication required to access this resource.');
           throw new Error('Unauthorized');
         }
@@ -409,17 +853,45 @@
       }
     }
 
+    let refreshTimer = null;
+    let refreshInFlight = false;
+    let refreshQueued = false;
+
+    /** Gộp refresh WS — tránh giật khi Anti/Cursor spam event. */
+    function scheduleRefreshData(delayMs = 800) {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        refreshData();
+      }, delayMs);
+    }
+
     // Refresh core state
     async function refreshData() {
+      if (refreshInFlight) {
+        refreshQueued = true;
+        return;
+      }
+      refreshInFlight = true;
+      // Giữ input bind chat / scroll stream khi re-render
+      const activeId = document.activeElement && document.activeElement.id;
+      const preserve = {
+        activeId,
+        cursorChatId: document.getElementById('bind-cursor-chat-id')?.value,
+        cursorChatName: document.getElementById('bind-cursor-chat-name')?.value,
+        antiId: document.getElementById('bind-anti-convo-id')?.value,
+        streamScroll: document.getElementById('live-stream-terminal')?.scrollTop
+      };
       try {
-        const [projects, missions, tasks, agents, workflows, locks, integrations] = await Promise.all([
+        const [projects, missions, tasks, agents, workflows, locks, integrations, pulseRes] = await Promise.all([
           api('/api/projects').catch(() => []),
           api('/api/missions').catch(() => []),
           api('/api/tasks').catch(() => []),
           api('/api/agents').catch(() => []),
           api('/api/workflows').catch(() => []),
           api('/api/workspace/locks').catch(() => []),
-          api('/api/integrations').catch(() => [])
+          api('/api/integrations').catch(() => []),
+          api('/api/execution/pulses').catch(() => ({ pulses: [] }))
         ]);
         state.projects = projects;
         state.missions = missions;
@@ -428,9 +900,47 @@
         state.workflows = workflows;
         state.locks = locks;
         state.integrations = integrations;
-        renderCurrentScreen();
+        const map = {};
+        (pulseRes?.pulses || []).forEach((p) => { if (p?.taskId) map[p.taskId] = p; });
+        state.pulsesByTask = map;
+        const pChatDraft = document.getElementById('project-chat-input')?.value || '';
+        if (!(state.currentScreen === 'chat' && (preserve.activeId === 'project-chat-input' || pChatDraft))) {
+          renderCurrentScreen();
+        }
+        if (preserve.cursorChatId != null) {
+          const el = document.getElementById('bind-cursor-chat-id');
+          if (el) el.value = preserve.cursorChatId;
+        }
+        if (preserve.cursorChatName != null) {
+          const el = document.getElementById('bind-cursor-chat-name');
+          if (el) el.value = preserve.cursorChatName;
+        }
+        if (preserve.antiId != null) {
+          const el = document.getElementById('bind-anti-convo-id');
+          if (el) el.value = preserve.antiId;
+        }
+        if (preserve.activeId) {
+          const focusEl = document.getElementById(preserve.activeId);
+          if (focusEl && typeof focusEl.focus === 'function') {
+            focusEl.focus();
+            if (typeof focusEl.selectionStart === 'number' && typeof focusEl.value === 'string') {
+              const len = focusEl.value.length;
+              try { focusEl.setSelectionRange(len, len); } catch (_) {}
+            }
+          }
+        }
+        const term = document.getElementById('live-stream-terminal');
+        if (term && preserve.streamScroll != null) {
+          term.scrollTop = preserve.streamScroll;
+        }
       } catch (e) {
         console.error('Error refreshing state:', e);
+      } finally {
+        refreshInFlight = false;
+        if (refreshQueued) {
+          refreshQueued = false;
+          scheduleRefreshData(300);
+        }
       }
     }
 
@@ -440,6 +950,12 @@
       document.querySelectorAll('.nav-item').forEach(el => {
         el.classList.toggle('active', el.dataset.screen === screen);
       });
+      const sc = document.getElementById('screen-container');
+      if (sc) {
+        sc.classList.remove('paper-enter');
+        void sc.offsetWidth;
+        sc.classList.add('paper-enter');
+      }
       renderCurrentScreen();
     }
 
@@ -461,6 +977,9 @@
           break;
         case 'task-board':
           renderTaskBoard(c);
+          break;
+        case 'chat':
+          renderChat(c);
           break;
         case 'task-detail':
           renderTaskDetail(c);
@@ -663,15 +1182,120 @@
       return map[status] || status.toLowerCase();
     }
 
+    function getTaskPulse(taskId) {
+      return state.pulsesByTask[taskId] || null;
+    }
+
+    function formatAgoVi(ts) {
+      if (!ts) return '';
+      const agoSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+      if (agoSec < 5) return 'vừa xong';
+      if (agoSec < 60) return `${agoSec}s trước`;
+      const m = Math.floor(agoSec / 60);
+      const s = agoSec % 60;
+      if (m < 60) return s > 0 ? `${m}ph ${s}s trước` : `${m}ph trước`;
+      const h = Math.floor(m / 60);
+      return `${h}g ${m % 60}ph trước`;
+    }
+
+    function isTaskActivelyRunning(task) {
+      if (!task) return false;
+      return (
+        task.status === 'RUNNING' ||
+        task.status === 'IN_PROGRESS' ||
+        task.status === 'ASSIGNED' ||
+        task.status === 'DISPATCHING' ||
+        task.status === 'VERIFYING' ||
+        task.status === 'REVIEW' ||
+        task.status === 'REVIEWING'
+      );
+    }
+
+    /** Status chip trên card pipeline — “đang chạy” + thời gian realtime (không “sống”). */
+    function pulseLabel(task) {
+      if (!task) return '';
+      if (!isTaskActivelyRunning(task)) return shortStatusVi(task.status);
+      const p = getTaskPulse(task.id);
+      if (!p) return 'treo?';
+      let base = 'đang chạy';
+      if (p.liveness === 'SILENT') base = 'im lặng';
+      else if (p.liveness === 'DEAD') base = 'process chết';
+      else if (p.liveness === 'DONE') base = 'xong';
+      else if (p.liveness !== 'LIVE') base = shortStatusVi(task.status);
+      const ago = formatAgoVi(p.lastActivityAt);
+      return ago ? `${base} · ${ago}` : base;
+    }
+
+    /** Cột phải dải thời gian: chỉ “20s trước” / “10s trước”. */
+    function pulseAgoLabel(task) {
+      if (!task) return '';
+      if (!isTaskActivelyRunning(task)) return '';
+      const p = getTaskPulse(task.id);
+      if (!p) return '—';
+      return formatAgoVi(p.lastActivityAt);
+    }
+
+    function pulseDotClass(task) {
+      const p = getTaskPulse(task.id);
+      if (task.status === 'DONE' || task.status === 'APPROVED') return 'bg-emerald-400';
+      if (task.status === 'FAILED') return 'bg-rose-400';
+      if (task.status === 'WAITING_FOR_HUMAN') return 'bg-amber-400 animate-pulse';
+      if (!isTaskActivelyRunning(task)) return 'bg-muted/50 dark:bg-slate-400';
+      if (!p) return 'bg-rose-400 animate-pulse';
+      if (p.liveness === 'LIVE') return 'bg-emerald-400 animate-pulse';
+      if (p.liveness === 'SILENT') return 'bg-amber-400 animate-pulse';
+      if (p.liveness === 'DEAD') return 'bg-rose-500';
+      return 'bg-cyan-400 animate-pulse';
+    }
+
+    function updatePulseBadgesInDom() {
+      document.querySelectorAll('[data-pulse-task]').forEach((el) => {
+        const id = el.getAttribute('data-pulse-task');
+        const task = state.tasks.find((t) => t.id === id);
+        if (!task) return;
+        el.textContent = pulseLabel(task);
+        el.title = getTaskPulse(task.id)?.lastChunkPreview || '';
+        const dot = document.querySelector(`[data-pulse-dot="${id}"]`);
+        if (dot) dot.className = `w-2 h-2 rounded-full ${pulseDotClass(task)}`;
+      });
+      document.querySelectorAll('[data-pulse-ago]').forEach((el) => {
+        const id = el.getAttribute('data-pulse-ago');
+        const task = state.tasks.find((t) => t.id === id);
+        if (!task) return;
+        const ago = pulseAgoLabel(task);
+        if (ago) el.textContent = ago;
+      });
+    }
+
     function setMissionTab(tab) {
       state.missionTab = tab;
       renderMissions(document.getElementById('screen-container'));
     }
 
+    function displayAgentName(name) {
+      return String(name || '')
+        .replace(/\s*—\s*Não PAMC\s*\(Chief of Staff\)/i, '')
+        .replace(/\s*—\s*Ban Kỹ thuật\s*&\s*QA\s*\/\s*DB/i, '')
+        .replace(/\s*—\s*\(Chưa cài\s*\/\s*OFFLINE\)/i, '')
+        .trim();
+    }
+
     async function refreshMissionBrain(missionId) {
       if (!missionId) return;
       try {
-        const brain = await api(`/api/missions/${missionId}/brain`);
+        const [brain, detail] = await Promise.all([
+          api(`/api/missions/${missionId}/brain`),
+          api(`/api/missions/${missionId}`).catch(() => null)
+        ]);
+        if (detail && detail.projectedAssignments) {
+          window.__pamcProjectedByMission = window.__pamcProjectedByMission || {};
+          const prevJson = JSON.stringify(window.__pamcProjectedByMission[missionId] || {});
+          const nextJson = JSON.stringify(detail.projectedAssignments);
+          window.__pamcProjectedByMission[missionId] = detail.projectedAssignments;
+          if (prevJson !== nextJson && state.selectedMissionId === missionId) {
+            renderMissions(document.getElementById('screen-container'));
+          }
+        }
         const badge = document.getElementById(`brain-badge-${missionId}`);
         const summary = document.getElementById(`brain-summary-${missionId}`);
         if (badge) {
@@ -690,8 +1314,9 @@
     function selectMissionView(missionId) {
       state.selectedMissionId = missionId;
       state.missionTab = 'board';
-      if (missionId) setTimeout(() => refreshMissionBrain(missionId), 50);
       renderMissions(document.getElementById('screen-container'));
+      // Brain sau render — tránh “Loading brain…” vì DOM chưa có
+      if (missionId) setTimeout(() => refreshMissionBrain(missionId), 80);
     }
 
     async function openClarifyModal(taskId) {
@@ -877,20 +1502,6 @@
         </div>
 
         <div id="mission-tab-body" class="space-y-5"></div>
-
-        <!-- Live Agent Execution Terminal -->
-        <div class="mt-2 p-4 rounded-2xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 space-y-2 shadow-soft">
-          <div class="flex items-center justify-between">
-            <h4 class="text-xs font-bold uppercase tracking-[0.12em] text-muted dark:text-slate-300 flex items-center gap-2">
-              <span class="w-2 h-2 rounded-full bg-sage animate-pulse"></span>
-              Live Agent Stream
-            </h4>
-            <button onclick="clearLiveLogs()" class="text-[10px] text-muted hover:text-ink dark:hover:text-slate-300 px-2 py-0.5 rounded-lg bg-paper-2 dark:bg-slate-800 border border-line dark:border-slate-700">Clear</button>
-          </div>
-          <div id="live-stream-terminal" class="terminal-panel h-36 overflow-y-auto p-3 rounded-xl border font-mono text-[11px] text-emerald-400 space-y-1">
-            <div class="opacity-60">// Real-time agent process logs and reasoning will stream here...</div>
-          </div>
-        </div>
       `;
 
       const bodyEl = document.getElementById('mission-tab-body');
@@ -968,7 +1579,7 @@
                 ${(metrics.byAgent || []).map(a => `
                   <div class="p-3 rounded-lg bg-paper-2 dark:bg-slate-800/60 border border-line dark:border-slate-700/60 space-y-1">
                     <div class="font-bold text-xs text-ink dark:text-white">${a.name}</div>
-                    <div class="text-[10px] font-mono text-muted dark:text-slate-400">${a.provider} &bull; ${a.role}</div>
+                    <div class="text-[10px] font-mono text-muted dark:text-slate-400">${a.provider} &bull; Adaptive Worker</div>
                     <div class="text-xs font-mono text-emerald-400 pt-1">$${a.costUsd.toFixed(4)} <span class="text-muted dark:text-slate-400">(${a.tokensUsed.toLocaleString()} tok, ${a.tasksCompleted} xong)</span></div>
                   </div>
                 `).join('')}
@@ -985,21 +1596,35 @@
       if (activeTab === 'team') {
         bodyEl.innerHTML = `
           <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-            ${state.agents.map(a => `
-              <div class="p-4 rounded-xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 space-y-3">
-                <div class="flex items-center justify-between">
-                  <span class="font-bold text-sm text-ink dark:text-white">${a.name}</span>
-                  <span class="px-2 py-0.5 rounded text-[10px] font-mono ${a.status === 'BUSY' ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-400'}">${a.status}</span>
+            ${state.agents.map(a => {
+              const ps = a.pagbrStats || {};
+              const inCooldown = ps.cooldownUntil && ps.cooldownUntil > Date.now();
+              const cooldownTime = inCooldown ? new Date(ps.cooldownUntil).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '';
+              const qPct = typeof ps.meanQ === 'number' ? Math.round(ps.meanQ * 100) : 50;
+              return `
+              <div class="p-4 rounded-xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 space-y-2.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-bold text-sm text-ink dark:text-white">${escapeHtml(displayAgentName(a.name))}</span>
+                  <div class="flex items-center gap-1.5">
+                    ${inCooldown ? `<span class="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/20 text-amber-800 dark:text-amber-300">QUOTA COOLDOWN đến ${cooldownTime}</span>` : ''}
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono ${a.status === 'BUSY' ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300' : a.status === 'OFFLINE' ? 'bg-stone-500/15 text-stone-600 dark:text-slate-400' : 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-400'}">${a.status}</span>
+                  </div>
                 </div>
-                <div class="text-xs font-mono text-muted dark:text-slate-400">Provider: <span class="text-ink/90 dark:text-slate-200">${a.provider}</span> &bull; Role: <span class="text-brand-300">${a.role}</span></div>
-                <div class="flex flex-wrap gap-1">
-                  ${(a.specializations || []).map(s => `<span class="px-1.5 py-0.5 rounded bg-paper-2 dark:bg-slate-800 text-ink/75 dark:text-slate-300 text-[10px] font-mono">${s}</span>`).join('')}
+                <div class="text-xs font-mono text-muted dark:text-slate-400">Provider: <span class="text-ink/90 dark:text-slate-200">${a.provider}</span> &bull; Routing: <span class="text-sage-deep dark:text-brand-300">Adaptive (PAGBR)</span></div>
+                <div class="grid grid-cols-2 gap-2 pt-1 text-[11px] font-mono">
+                  <div class="rounded-lg bg-paper-muted dark:bg-slate-950/60 px-2.5 py-1.5 border border-line dark:border-slate-800">
+                    <span class="text-muted block text-[9px] uppercase">Điểm Bayesian (Q)</span>
+                    <span class="font-bold text-ink dark:text-white">${qPct}%</span>
+                  </div>
+                  <div class="rounded-lg bg-paper-muted dark:bg-slate-950/60 px-2.5 py-1.5 border border-line dark:border-slate-800">
+                    <span class="text-muted block text-[9px] uppercase">Mẫu đã học</span>
+                    <span class="font-bold text-ink dark:text-white">${ps.nEff || 0}</span>
+                  </div>
                 </div>
-                <div class="flex flex-wrap gap-1 pt-1 border-t border-line dark:border-slate-800">
-                  ${(a.capabilities || []).map(cap => `<span class="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-300 text-[10px] font-mono">${cap}</span>`).join('')}
-                </div>
+                <div class="text-[11px] text-muted dark:text-slate-400">${inCooldown && ps.cooldownReason ? escapeHtml(ps.cooldownReason) : 'Không gán cứng vai trò — PAGBR tự chọn theo hiệu năng, tải và quota.'}</div>
               </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
         `;
         return;
@@ -1051,6 +1676,13 @@
         return;
       }
 
+      if (!window.selectPipelineStage) {
+        window.selectPipelineStage = (missionId, stageKey) => {
+          window.__pamcSelectedStageByMission = window.__pamcSelectedStageByMission || {};
+          window.__pamcSelectedStageByMission[missionId] = stageKey;
+          renderCurrentScreen();
+        };
+      }
       const m = selectedMission;
       const phaseRank = (title) => {
         if (title.includes('Phase 1 Architecture')) return 1;
@@ -1117,9 +1749,8 @@
               </div>
               <div class="text-[11px] text-muted dark:text-slate-400">
                 ${project ? project.name : m.projectId} &middot; ${m.gitBranch || 'main'}
-                ${m.deliveryUrl ? ` &middot; <a href="${m.deliveryUrl}" target="_blank" class="text-sage-deep dark:text-brand-400 hover:underline">MR/PR #${m.prNumber || ''}</a>` : ''}
+                ${m.deliveryUrl ? (m.prNumber ? ` &middot; <a href="${m.deliveryUrl}" target="_blank" class="text-sage-deep dark:text-brand-400 hover:underline">MR/PR #${m.prNumber}</a>` : (m.deliveryUrl === 'local://no-push' ? ' &middot; Local (chưa push)' : ` &middot; <span class="text-sage-deep dark:text-brand-400 font-mono">Pushed (${escapeHtml(m.deliveryUrl.split('#')[1] || 'origin')})</span>`)) : ''}
               </div>
-              <div id="brain-summary-${m.id}" class="text-[11px] font-mono text-indigo-700/80 dark:text-indigo-300/90 mt-1">Loading brain…</div>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               ${m.status === 'DRAFT' ? `
@@ -1127,9 +1758,9 @@
                   <i class="fa-solid fa-sitemap"></i> Decompose &amp; Plan
                 </button>
               ` : ''}
-              ${(m.status === 'RUNNING' || m.status === 'DRAFT' || m.status === 'PLANNED') ? `
-                <button id="btn-run-mission-${m.id}" onclick="triggerRunMission('${m.id}')" class="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-xs text-white font-medium flex items-center gap-1.5">
-                  <i class="fa-solid fa-play"></i> Run Autonomous
+              ${m.status !== 'DELIVERED' && m.status !== 'COMPLETED' ? `
+                <button id="btn-rerun-mission-${m.id}" onclick="triggerRerunMission('${m.id}')" class="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-xs text-white font-medium flex items-center gap-1.5" title="Reset bước fail/treo → READY rồi chạy Autonomous">
+                  <i class="fa-solid fa-rotate-right"></i> Chạy lại
                 </button>
               ` : ''}
               <button onclick="triggerSyncMission('${m.id}')" class="px-2.5 py-1.5 rounded-xl bg-paper-2 dark:bg-slate-800 hover:bg-line dark:hover:bg-slate-700 text-xs text-ink/75 dark:text-slate-300 border border-line dark:border-slate-700">
@@ -1143,50 +1774,9 @@
             </div>
           </div>
 
-          <!-- Horizontal Pipeline DAG with Arrows -->
-          ${missionTasks.length === 0 ? `
-            <div class="p-4 rounded-lg bg-paper-2/40 dark:bg-slate-800/40 border border-line/70 dark:border-slate-700/50 text-center text-xs text-muted dark:text-slate-400">
-              Chưa có Pipeline DAG. Bấm <b>Decompose &amp; Plan</b> để phân rã các bước tự động.
-            </div>
-          ` : `
-            <div class="space-y-3">
-              <div class="flex items-center gap-2 overflow-x-auto pb-2">
-                ${missionTasks.map((t, idx) => {
-                  const agent = state.agents.find(a => a.id === t.assignedAgentId);
-                  const botLabel = agent ? agent.provider : (t.requiredRole === 'DATABASE_ENG' ? 'cursor' : 'auto');
-                  const isDone = t.status === 'DONE' || t.status === 'APPROVED';
-                  const isRunning = t.status === 'IN_PROGRESS' || t.status === 'ASSIGNED' || t.status === 'VERIFYING' || t.status === 'REVIEW';
-                  const isWait = t.status === 'WAITING_FOR_HUMAN';
-                  const isFail = t.status === 'FAILED';
-                  const borderCls = isDone
-                    ? 'border-emerald-500/40 bg-emerald-500/5'
-                    : isRunning
-                      ? 'border-cyan-400 bg-cyan-500/15 shadow-sm ring-1 ring-sage/30 dark:shadow-[0_0_16px_rgba(34,211,238,0.28)] dark:ring-cyan-400/40'
-                      : isWait
-                        ? 'border-amber-500/50 bg-amber-500/10'
-                        : isFail
-                          ? 'border-rose-500/50 bg-rose-500/10'
-                          : 'border-line dark:border-slate-700 bg-paper-2/70 dark:bg-slate-800/70';
-                  return `
-                    <div onclick="showTaskDetailModal('${t.id}')" class="min-w-[155px] p-2.5 rounded-lg border ${borderCls} hover:border-brand-400 cursor-pointer transition shrink-0 space-y-1.5">
-                      <div class="flex items-center justify-between gap-2 text-xs">
-                        <span class="font-bold text-ink dark:text-white flex items-center gap-1.5">
-                          <span class="w-2 h-2 rounded-full ${isDone ? 'bg-emerald-400' : isRunning ? 'bg-cyan-400 animate-pulse' : isWait ? 'bg-amber-400 animate-pulse' : isFail ? 'bg-rose-400' : 'bg-muted/50 dark:bg-slate-400'}"></span>
-                          ${shortStepLabel(t.title)}
-                        </span>
-                        <button onclick="event.stopPropagation(); openClarifyModal('${t.id}')" title="Hỏi / Làm rõ bước này" class="text-[10px] text-muted dark:text-slate-400 hover:text-amber-300">
-                          <i class="fa-regular fa-comment-dots"></i>
-                        </button>
-                      </div>
-                      <div class="flex items-center justify-between text-[10px] font-mono">
-                        <span class="px-1.5 py-0.5 rounded bg-surface dark:bg-slate-900 text-indigo-300 border border-line dark:border-slate-700">${botLabel}</span>
-                        <span class="${isDone ? 'text-emerald-400' : isRunning ? 'text-cyan-300 font-semibold' : isWait ? 'text-amber-300' : isFail ? 'text-rose-400' : 'text-muted dark:text-slate-400'}">${shortStatusVi(t.status)}</span>
-                      </div>
-                    </div>
-                    ${idx < missionTasks.length - 1 ? '<div class="text-muted/80 dark:text-slate-500 text-sm shrink-0">&rarr;</div>' : ''}
-                  `;
-                }).join('')}
-              </div>
+          <!-- Modern Control-Plane Horizontal Pipeline (src/web/pipeline.js) -->
+          <div class="pamc-pipeline-panel p-4 space-y-3.5">
+            ${window.renderExecutionPipelinePanel({ m, missionTasks, state, escapeHtml, displayAgentName })}
 
               ${clarifications.length > 0 ? `
                 <div class="flex flex-wrap items-center gap-2 pl-3 border-l-2 border-amber-500/40">
@@ -1200,149 +1790,252 @@
               ` : ''}
             </div>
 
-            <!-- Dải thời gian (Execution Gantt Chart) -->
-            <div class="p-4 rounded-xl bg-paper-muted dark:bg-slate-950/60 border border-line dark:border-slate-800 space-y-2.5">
-              <div class="text-xs font-bold text-ink/75 dark:text-slate-300 flex items-center justify-between">
-                <span><i class="fa-solid fa-clock text-cyan-400 mr-1.5"></i> Dải thời gian</span>
-                <span class="text-[10px] font-mono text-muted/80 dark:text-slate-500">Tổng dải: ${formatDurationVi(spanMs)}</span>
-              </div>
-              <div class="space-y-1.5">
-                ${missionTasks.map(t => {
-                  const isRunning = t.status === 'IN_PROGRESS' || t.status === 'ASSIGNED' || t.status === 'VERIFYING' || t.status === 'REVIEW';
-                  const s = t.startedAt || t.createdAt;
-                  const e = t.completedAt || (isRunning ? Date.now() : (t.status === 'DONE' ? t.updatedAt : s));
-                  const dur = Math.max(0, e - s);
-                  const leftPct = Math.max(0, Math.min(92, ((s - minTs) / spanMs) * 100));
-                  const widthPct = dur > 0 ? Math.max(2, Math.min(100 - leftPct, (dur / spanMs) * 100)) : 2;
-                  const barColor = t.status === 'DONE' ? 'bg-emerald-500' : isRunning ? 'bg-cyan-400 animate-pulse' : t.status === 'WAITING_FOR_HUMAN' ? 'bg-amber-400' : t.status === 'FAILED' ? 'bg-rose-500' : 'bg-muted/30 dark:bg-slate-600';
-                  return `
-                    <div class="grid grid-cols-12 items-center gap-2 text-[11px]">
-                      <div class="col-span-3 truncate text-ink/75 dark:text-slate-300 font-medium">${shortStepLabel(t.title)}</div>
-                      <div class="col-span-7 h-2.5 rounded-full bg-paper-2 dark:bg-slate-800 relative overflow-hidden">
-                        <div class="h-full rounded-full ${barColor}" style="margin-left:${leftPct}%; width:${widthPct}%"></div>
+            <!-- Dải thời gian & Live Agent Stream (tự mở khi đang chạy, thu gọn khi đã xong) -->
+            <details ${m.status === 'RUNNING' ? 'open' : ''} class="rounded-2xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 shadow-soft p-3.5 space-y-3">
+              <summary class="cursor-pointer text-xs font-bold uppercase tracking-[0.12em] text-muted dark:text-slate-300 flex items-center justify-between select-none">
+                <span class="flex items-center gap-2">
+                  <span class="w-2 h-2 rounded-full ${m.status === 'RUNNING' ? 'bg-amber-500 animate-pulse' : 'bg-sage'}"></span>
+                  Dải thời gian &amp; Live Agent Stream
+                </span>
+                <span class="text-[10px] font-mono font-normal text-muted/80">Tổng: ${formatDurationVi(spanMs)}</span>
+              </summary>
+
+              <div class="pt-2 border-t border-line dark:border-slate-800 space-y-3">
+                <div class="space-y-1.5">
+                  ${missionTasks.map(t => {
+                    const isRunning = t.status === 'RUNNING' || t.status === 'IN_PROGRESS' || t.status === 'ASSIGNED' || t.status === 'VERIFYING' || t.status === 'REVIEW' || t.status === 'REVIEWING';
+                    const s = t.startedAt || t.createdAt;
+                    const e = t.completedAt || (isRunning ? Date.now() : (t.status === 'DONE' ? t.updatedAt : s));
+                    const dur = Math.max(0, e - s);
+                    const leftPct = Math.max(0, Math.min(92, ((s - minTs) / spanMs) * 100));
+                    const widthPct = dur > 0 ? Math.max(2, Math.min(100 - leftPct, (dur / spanMs) * 100)) : 2;
+                    const p = getTaskPulse(t.id);
+                    const liveBar = isRunning && p?.liveness === 'LIVE';
+                    const barColor = t.status === 'DONE' ? 'bg-emerald-500' : t.status === 'FAILED' ? 'bg-rose-500' : t.status === 'WAITING_FOR_HUMAN' ? 'bg-amber-400' : liveBar ? 'pamc-gantt-live' : (isRunning && (!p || p.liveness === 'DEAD')) ? 'bg-rose-400 animate-pulse' : isRunning ? 'bg-amber-400 animate-pulse' : 'bg-muted/30 dark:bg-slate-600';
+                    const rightLabel = isRunning
+                      ? pulseAgoLabel(t)
+                      : (dur > 0 ? formatDurationVi(dur) : shortStatusVi(t.status));
+                    return `
+                      <div class="grid grid-cols-12 items-center gap-2 text-[11px]">
+                        <div class="col-span-3 truncate text-ink/75 dark:text-slate-300 font-medium">${shortStepLabel(t.title)}</div>
+                        <div class="col-span-7 h-2.5 rounded-full bg-paper-2 dark:bg-slate-800 relative overflow-hidden">
+                          <div class="h-full rounded-full ${barColor}" style="margin-left:${leftPct}%; width:${widthPct}%"></div>
+                        </div>
+                        <div data-pulse-ago="${t.id}" class="col-span-2 text-right font-mono text-muted dark:text-slate-400">${rightLabel}</div>
                       </div>
-                      <div class="col-span-2 text-right font-mono text-muted dark:text-slate-400">${dur > 0 ? formatDurationVi(dur) : shortStatusVi(t.status)}</div>
-                    </div>
-                  `;
-                }).join('')}
+                    `;
+                  }).join('')}
+                </div>
+
+                <div class="space-y-1.5">
+                  <div class="flex items-center justify-between">
+                    <span class="text-[10px] font-mono text-muted">Realtime Output</span>
+                    <button onclick="clearLiveLogs()" class="text-[10px] text-muted hover:text-ink dark:hover:text-slate-300 px-2 py-0.5 rounded-lg bg-paper-2 dark:bg-slate-800 border border-line dark:border-slate-700 shrink-0">Clear</button>
+                  </div>
+                  <div id="live-stream-terminal" class="terminal-panel h-56 overflow-y-auto p-3 rounded-xl border space-y-2 text-[12px] leading-relaxed"></div>
+                </div>
               </div>
-            </div>
+            </details>
 
-            <!-- 3 Collapsible Panels: Plan | Tóm tắt trước MR | Auto-review gần nhất -->
-            <div class="space-y-2">
-              <details open class="rounded-xl bg-paper-muted dark:bg-slate-950/60 border border-line dark:border-slate-800 p-3.5 text-xs">
-                <summary class="cursor-pointer font-bold text-ink/90 dark:text-slate-200 select-none">Plan &mdash; ${project ? project.repoPath : ''}</summary>
-                <div class="mt-3 space-y-2 text-ink/75 dark:text-slate-300 font-mono text-[11px] whitespace-pre-wrap border-t border-line dark:border-slate-800 pt-3">
-${m.description || 'Chưa có mô tả chi tiết.'}
-
-Acceptance Criteria:
-${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') || '- Đạt lint, typecheck và unit test'}
-                </div>
-              </details>
-
-              <details class="rounded-xl bg-paper-muted dark:bg-slate-950/60 border border-line dark:border-slate-800 p-3.5 text-xs">
-                <summary class="cursor-pointer font-bold text-ink/90 dark:text-slate-200 select-none">Tóm tắt trước MR</summary>
-                <div class="mt-3 space-y-1.5 text-[11px] font-mono text-ink/75 dark:text-slate-300 border-t border-line dark:border-slate-800 pt-3">
-                  <div>Branch: <span class="text-brand-300">${m.gitBranch || 'main'}</span></div>
-                  <div>Tiến độ: <span class="text-emerald-400">${missionTasks.filter(t => t.status === 'DONE').length}/${missionTasks.length}</span> bước hoàn thành</div>
-                  <div>Files scope: ${Array.from(new Set(missionTasks.flatMap(t => t.filesAffected || []))).join(', ') || 'Workspace'}</div>
-                </div>
-              </details>
-
-              <details class="rounded-xl bg-paper-muted dark:bg-slate-950/60 border border-line dark:border-slate-800 p-3.5 text-xs">
-                <summary class="cursor-pointer font-bold text-ink/90 dark:text-slate-200 select-none">Auto-review gần nhất</summary>
-                <div class="mt-3 text-[11px] font-mono text-ink/75 dark:text-slate-300 border-t border-line dark:border-slate-800 pt-3">
-                  ${latestReviewLog
-                    ? `<div><b>${latestReviewLog.taskTitle}</b>: ${latestReviewLog.message}</div><div class="text-muted dark:text-slate-400 mt-1">Reasons: ${(latestReviewLog.metadata.reasons || []).join('; ') || 'Passed'}</div>`
-                    : '<div class="text-muted/80 dark:text-slate-500">Chưa có bản ghi Auto-review nào cho mission này.</div>'}
-                </div>
-              </details>
-            </div>
-          `}
+            ${window.renderSmartPlanCard({ m, missionTasks, state, escapeHtml, displayAgentName, getStatusBadge, latestReviewLog })}
 
           <!-- Interactive Agent Chat (Trao đổi & Sửa code trực tiếp như IDE) -->
-          <div class="rounded-xl bg-paper-muted dark:bg-slate-950/80 border border-line dark:border-slate-800 p-4 space-y-3">
+          <div class="rounded-xl bg-paper-muted dark:bg-slate-950/80 border border-line dark:border-slate-800 p-4 space-y-3"
+               ondragover="event.preventDefault()"
+               ondrop="handleMissionChatDrop(event)">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h4 class="text-xs font-bold text-ink dark:text-white flex items-center gap-2">
-                <i class="fa-solid fa-comments text-brand-400"></i> Chat trao đổi &amp; sửa trực tiếp với Agent
+                <i class="fa-solid fa-comments text-brand-400"></i> Chat trao đổi &amp; import tài liệu (BRD / ảnh / doc)
               </h4>
               <div class="flex items-center gap-2 text-[11px]">
                 <select id="chat-agent-select" class="px-2 py-1 rounded bg-paper-2 dark:bg-slate-800 border border-line dark:border-slate-700 text-ink/90 dark:text-slate-200 font-mono">
                   ${state.agents.map(a => `<option value="${a.id}">${a.name} (${a.provider})</option>`).join('')}
                 </select>
                 ${(project && project.subProjects && project.subProjects.length > 0) ? `
-                  <select id="chat-subproj-select" class="px-2 py-1 rounded bg-paper-2 dark:bg-slate-800 border border-line dark:border-slate-700 text-cyan-300 font-mono">
+                  <select id="chat-subproj-select" onchange="loadMissionAttachments('${m.id}')" class="px-2 py-1 rounded bg-paper-2 dark:bg-slate-800 border border-line dark:border-slate-700 text-cyan-300 font-mono">
                     <option value="">Toàn bộ ${project.name}</option>
-                    ${project.subProjects.map(sp => `<option value="${sp.repoPath}">${sp.relativePath}</option>`).join('')}
+                    ${project.subProjects.map(sp => `<option value="${sp.repoPath}">${escapeHtml(sp.relativePath === '.' ? `${sp.name || 'Root'} (app chính)` : sp.relativePath)}</option>`).join('')}
                   </select>
                 ` : ''}
                 <button onclick="clearMissionChat('${m.id}')" class="px-2 py-1 rounded bg-paper-2 dark:bg-slate-800 hover:bg-line dark:hover:bg-slate-700 text-muted dark:text-slate-400 border border-line dark:border-slate-700">Xóa chat</button>
               </div>
             </div>
+            <div id="mission-packet-box" class="rounded-lg bg-surface/60 dark:bg-slate-900/60 border border-line dark:border-slate-800/80 px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
+              <div class="text-muted dark:text-slate-400 font-mono">
+                <i class="fa-regular fa-folder-open text-amber-400 mr-1"></i>
+                <span id="mission-packet-dir">${escapeHtml((m.context && m.context.packetDir) || 'docs/missions/...')}</span>
+              </div>
+              <div id="mission-packet-files" class="flex flex-wrap gap-1.5">
+                <span class="text-muted/70">Đang kiểm tra file...</span>
+              </div>
+            </div>
             <div id="mission-chat-messages" class="max-h-64 overflow-y-auto space-y-2 p-3 rounded-lg bg-surface/70 dark:bg-slate-900/70 border border-line dark:border-slate-800/80 text-xs">
               <div class="text-muted/80 dark:text-slate-500 text-center py-3">Đang tải lịch sử chat...</div>
             </div>
-            <div class="flex gap-2">
-              <input id="mission-chat-input" type="text" onkeydown="if(event.key==='Enter'){sendMissionChat('${m.id}')}" placeholder="VD: Chỗ API /orders bị sai validate, sửa lại giúp tao..." class="flex-1 px-3 py-2 rounded-xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-700 text-xs text-ink dark:text-white focus:outline-none focus:border-sage" />
-              <button id="mission-chat-send" onclick="sendMissionChat('${m.id}')" class="px-4 py-2 rounded-xl bg-sage hover:bg-sage-deep text-xs text-white font-semibold shrink-0">
+            <div id="mission-chat-staged" class="hidden flex-wrap gap-1.5 text-[11px]"></div>
+            <div class="flex flex-wrap gap-2 items-center">
+              <input id="mission-chat-file-input" type="file" multiple accept=".md,.txt,.pdf,.png,.jpg,.jpeg,.webp,.gif,.json" class="hidden" onchange="handleMissionChatFilesSelected(this.files)" />
+              <button type="button" onclick="document.getElementById('mission-chat-file-input')?.click()" title="Đính kèm BRD, doc, ảnh (hoặc kéo thả vào khung chat)" class="px-3 py-2 rounded-xl bg-paper-2 dark:bg-slate-800 hover:bg-line dark:hover:bg-slate-700 text-xs text-ink/80 dark:text-slate-200 border border-line dark:border-slate-700 shrink-0 flex items-center gap-1.5">
+                <i class="fa-solid fa-paperclip"></i> Đính kèm
+              </button>
+              <input id="mission-chat-input" type="text" onkeydown="if(event.key==='Enter' && !event.isComposing && event.keyCode!==229){event.preventDefault(); sendMissionChat('${m.id}', false);}" placeholder="Nhắn cho Agent hoặc dán ghi chú/link Figma để import vào folder..." class="flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-700 text-xs text-ink dark:text-white focus:outline-none focus:border-sage" />
+              <button id="mission-chat-import" type="button" onclick="sendMissionChat('${m.id}', true)" title="Chỉ lưu file & ghi chú vào folder docs/missions/<slug>/ (chưa gọi agent)" class="px-3 py-2 rounded-xl bg-paper-2 dark:bg-slate-800 hover:bg-line dark:hover:bg-slate-700 text-xs text-ink dark:text-slate-200 border border-line dark:border-slate-700 font-medium shrink-0">
+                Lưu vào folder
+              </button>
+              <button id="mission-chat-send" onclick="sendMissionChat('${m.id}', false)" class="px-4 py-2 rounded-xl bg-sage hover:bg-sage-deep text-xs text-white font-semibold shrink-0">
                 Gửi &amp; Sửa
               </button>
             </div>
           </div>
         </div>
 
-        <aside class="xl:col-span-4 space-y-4 xl:sticky xl:top-20">
+        <aside class="xl:col-span-4 space-y-3 xl:sticky xl:top-20">
           <div class="p-4 rounded-2xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 shadow-soft space-y-3">
-            <div class="text-[11px] font-bold uppercase tracking-[0.12em] text-muted">Bối cảnh</div>
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-bold uppercase tracking-[0.12em] text-muted">Bối cảnh &amp; Tiến độ</span>
+              <span class="text-[11px] font-mono text-muted">${doneCount}/${missionTasks.length} bước</span>
+            </div>
             <h3 class="text-sm font-bold text-ink dark:text-white leading-snug">${m.title}</h3>
-            <p class="text-xs text-muted dark:text-slate-400 leading-relaxed">${(m.description || 'Chưa có mô tả.').slice(0, 220)}${(m.description || '').length > 220 ? '…' : ''}</p>
-            <div class="grid grid-cols-3 gap-2 pt-1">
-              <div class="rounded-xl bg-paper-muted dark:bg-slate-950/60 border border-line dark:border-slate-800 p-2.5 text-center">
+            <p class="text-xs text-muted dark:text-slate-400 leading-relaxed">${(m.description || 'Chưa có mô tả.').slice(0, 180)}${(m.description || '').length > 180 ? '…' : ''}</p>
+            <div class="grid grid-cols-3 gap-2">
+              <div class="rounded-xl bg-paper-muted dark:bg-slate-950/60 border border-line dark:border-slate-800 p-2 text-center">
                 <div class="text-sm font-bold text-sage-deep dark:text-emerald-400">${doneCount}</div>
                 <div class="text-[10px] text-muted">Done</div>
               </div>
-              <div class="rounded-xl bg-paper-muted dark:bg-slate-950/60 border border-line dark:border-slate-800 p-2.5 text-center">
+              <div class="rounded-xl bg-paper-muted dark:bg-slate-950/60 border border-line dark:border-slate-800 p-2 text-center">
                 <div class="text-sm font-bold text-amber-700 dark:text-amber-300">${waitCount}</div>
                 <div class="text-[10px] text-muted">Chờ</div>
               </div>
-              <div class="rounded-xl bg-paper-muted dark:bg-slate-950/60 border border-line dark:border-slate-800 p-2.5 text-center">
+              <div class="rounded-xl bg-paper-muted dark:bg-slate-950/60 border border-line dark:border-slate-800 p-2 text-center">
                 <div class="text-sm font-bold text-peach-ink dark:text-rose-400">${failCount}</div>
                 <div class="text-[10px] text-muted">Fail</div>
               </div>
             </div>
+            <div class="rounded-xl px-3 py-2 text-xs ${failCount > 0 || waitCount > 0 ? 'bg-peach-soft dark:bg-rose-500/10 text-peach-ink dark:text-rose-200' : 'bg-sage-soft dark:bg-emerald-500/10 text-sage-deep dark:text-emerald-200'}">
+              <span class="font-semibold">${failCount > 0 || waitCount > 0 ? 'Cần chú ý:' : 'Trạng thái:'}</span> ${nextHint}
+            </div>
+            <div class="pt-1 border-t border-line dark:border-slate-800">
+              <div class="text-[10px] font-bold uppercase tracking-[0.12em] text-muted mb-1.5">Acceptance</div>
+              <ul class="space-y-1 text-xs text-ink/80 dark:text-slate-300">
+                ${((m.acceptanceCriteria && m.acceptanceCriteria.length) ? m.acceptanceCriteria : ['Đạt lint, typecheck và unit test']).map(ac => `
+                  <li class="flex items-start gap-2">
+                    <i class="fa-regular fa-circle-check mt-0.5 text-sage"></i>
+                    <span>${ac}</span>
+                  </li>
+                `).join('')}
+              </ul>
+            </div>
           </div>
 
-          ${failCount > 0 || waitCount > 0 ? `
-            <div class="p-4 rounded-2xl bg-peach-soft dark:bg-rose-500/10 border border-rose-200/80 dark:border-rose-500/30 space-y-2">
-              <div class="flex items-center gap-2 text-xs font-bold text-peach-ink dark:text-rose-300">
-                <i class="fa-solid fa-triangle-exclamation"></i> Cần chú ý
+          <details class="p-3.5 rounded-2xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 shadow-soft">
+            <summary class="cursor-pointer text-[11px] font-bold uppercase tracking-[0.12em] text-muted flex items-center gap-2 select-none">
+              <i class="fa-solid fa-link"></i> Liên kết Chat ID (Nâng cao)
+            </summary>
+            <div class="space-y-2.5 pt-3 mt-2.5 border-t border-line dark:border-slate-800">
+              <label class="block text-[10px] font-semibold text-muted">Cursor chat name</label>
+              <input id="bind-cursor-chat-name" type="text" value="${escapeHtml((m.context && m.context.cursorChatName) || (project && project.projectMemory && project.projectMemory.cursorChatName) || '')}" placeholder="ACFC App" class="w-full px-2.5 py-1.5 rounded-lg bg-paper-2 dark:bg-slate-800 border border-line dark:border-slate-700 text-xs text-ink dark:text-white font-mono" />
+              <label class="block text-[10px] font-semibold text-muted">Cursor chat ID</label>
+              <input id="bind-cursor-chat-id" type="text" value="${escapeHtml((m.context && m.context.cursorChatId) || (project && project.projectMemory && project.projectMemory.cursorChatId) || '')}" placeholder="uuid…" class="w-full px-2.5 py-1.5 rounded-lg bg-paper-2 dark:bg-slate-800 border border-line dark:border-slate-700 text-xs text-ink dark:text-white font-mono" />
+              <label class="block text-[10px] font-semibold text-muted">Antigravity conversation ID</label>
+              <input id="bind-anti-convo-id" type="text" value="${escapeHtml((m.context && m.context.antigravityConversationId) || (project && project.projectMemory && project.projectMemory.antigravityConversationId) || '')}" placeholder="uuid…" class="w-full px-2.5 py-1.5 rounded-lg bg-paper-2 dark:bg-slate-800 border border-line dark:border-slate-700 text-xs text-ink dark:text-white font-mono" />
+              <div class="flex flex-wrap gap-2 pt-1">
+                <button onclick="saveMissionAgentChats('${m.id}')" class="px-3 py-1.5 rounded-xl bg-sage hover:bg-sage-deep text-[11px] text-white font-semibold">Lưu bind</button>
+                <button onclick="createMissionCursorChat('${m.id}')" class="px-3 py-1.5 rounded-xl bg-paper-2 dark:bg-slate-800 hover:bg-line dark:hover:bg-slate-700 text-[11px] text-ink/80 dark:text-slate-200 border border-line dark:border-slate-700 font-medium">Tạo Cursor chat mới</button>
               </div>
-              <p class="text-xs text-peach-ink/90 dark:text-rose-200/90 leading-relaxed">${nextHint}</p>
             </div>
-          ` : `
-            <div class="p-4 rounded-2xl bg-sage-soft dark:bg-emerald-500/10 border border-sage/25 dark:border-emerald-500/20 space-y-2">
-              <div class="flex items-center gap-2 text-xs font-bold text-sage-deep dark:text-emerald-300">
-                <i class="fa-solid fa-lightbulb"></i> Gợi ý tiếp theo
-              </div>
-              <p class="text-xs text-sage-deep/90 dark:text-emerald-200/90 leading-relaxed">${nextHint}</p>
-            </div>
-          `}
-
-          <div class="p-4 rounded-2xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 shadow-soft space-y-2.5">
-            <div class="text-[11px] font-bold uppercase tracking-[0.12em] text-muted">Acceptance</div>
-            <ul class="space-y-1.5 text-xs text-ink/80 dark:text-slate-300">
-              ${((m.acceptanceCriteria && m.acceptanceCriteria.length) ? m.acceptanceCriteria : ['Đạt lint, typecheck và unit test']).map(ac => `
-                <li class="flex items-start gap-2">
-                  <i class="fa-regular fa-circle-check mt-0.5 text-sage"></i>
-                  <span>${ac}</span>
-                </li>
-              `).join('')}
-            </ul>
-          </div>
+          </details>
         </aside>
         </div>
       `;
       loadMissionChat(m.id);
+      loadMissionAttachments(m.id);
+      renderLiveStreamTerminal();
+      updatePulseBadgesInDom();
+    }
+
+    let stagedChatFiles = [];
+
+    function renderStagedChatFiles() {
+      const box = document.getElementById('mission-chat-staged');
+      if (!box) return;
+      if (!stagedChatFiles.length) {
+        box.classList.add('hidden');
+        box.classList.remove('flex');
+        box.innerHTML = '';
+        return;
+      }
+      box.classList.remove('hidden');
+      box.classList.add('flex');
+      box.innerHTML = stagedChatFiles.map((f, idx) => `
+        <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-brand-500/15 border border-brand-500/30 text-brand-300 font-mono">
+          <i class="fa-regular fa-file"></i> ${escapeHtml(f.name)}
+          <button type="button" onclick="removeStagedChatFile(${idx})" class="hover:text-rose-400">×</button>
+        </span>
+      `).join('');
+    }
+
+    function removeStagedChatFile(idx) {
+      stagedChatFiles.splice(idx, 1);
+      renderStagedChatFiles();
+    }
+
+    async function handleMissionChatFilesSelected(fileList) {
+      if (!fileList || !fileList.length) return;
+      for (const file of Array.from(fileList)) {
+        const contentBase64 = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read ' + file.name));
+          reader.readAsDataURL(file);
+        });
+        stagedChatFiles.push({ name: file.name, mimeType: file.type, contentBase64 });
+      }
+      renderStagedChatFiles();
+    }
+
+    function handleMissionChatDrop(event) {
+      event.preventDefault();
+      if (event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files.length) {
+        handleMissionChatFilesSelected(event.dataTransfer.files);
+      }
+    }
+
+    async function loadMissionAttachments(missionId) {
+      const dirEl = document.getElementById('mission-packet-dir');
+      const listEl = document.getElementById('mission-packet-files');
+      if (!listEl) return;
+      const subSel = document.getElementById('chat-subproj-select');
+      const subQ = subSel && subSel.value ? `?subProjectPath=${encodeURIComponent(subSel.value)}` : '';
+      try {
+        const data = await api(`/api/missions/${missionId}/attachments${subQ}`);
+        if (dirEl && data.packetDir) dirEl.textContent = data.packetDir + '/';
+        const files = data.files || [];
+        if (!files.length) {
+          listEl.innerHTML = '<span class="text-muted/70">Chưa có file — bấm Đính kèm hoặc kéo thả vào đây</span>';
+          return;
+        }
+        listEl.innerHTML = files.map(f => {
+          const icon = f.kind === 'image' ? 'fa-regular fa-image text-cyan-400'
+            : f.name === 'DONE.md' ? 'fa-solid fa-check-double text-emerald-400'
+            : 'fa-regular fa-file-lines text-amber-300';
+          return `<button type="button" onclick="openMissionAttachment('${missionId}', '${encodeURIComponent(f.name)}')" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-paper-2 dark:bg-slate-800 hover:bg-line dark:hover:bg-slate-700 border border-line dark:border-slate-700 font-mono text-[10px] text-ink/90 dark:text-slate-200"><i class="${icon}"></i> ${escapeHtml(f.name)}</button>`;
+        }).join('');
+      } catch {
+        listEl.innerHTML = '<span class="text-muted/70">Không tải được danh sách file</span>';
+      }
+    }
+
+    async function openMissionAttachment(missionId, encodedName) {
+      const subSel = document.getElementById('chat-subproj-select');
+      const subQ = subSel && subSel.value ? `&subProjectPath=${encodeURIComponent(subSel.value)}` : '';
+      const tok = localStorage.getItem('pamc_token');
+      const res = await fetch(`/api/missions/${missionId}/attachments/file?name=${encodedName}${subQ}`, {
+        headers: tok ? { Authorization: `Bearer ${tok}` } : {}
+      });
+      if (!res.ok) return alert('Không mở được file đính kèm');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank', 'noopener');
     }
 
     async function loadMissionChat(missionId) {
@@ -1378,30 +2071,39 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
       }
     }
 
-    async function sendMissionChat(missionId) {
+    async function sendMissionChat(missionId, importOnly = false) {
       const input = document.getElementById('mission-chat-input');
       const btn = document.getElementById('mission-chat-send');
+      const importBtn = document.getElementById('mission-chat-import');
       const agentSel = document.getElementById('chat-agent-select');
       const subSel = document.getElementById('chat-subproj-select');
       const msg = input ? input.value.trim() : '';
-      if (!msg) return;
+      if (!msg && stagedChatFiles.length === 0) return;
 
-      input.value = '';
-      if (btn) { btn.disabled = true; btn.textContent = 'Đang xử lý...'; }
+      const filesToSend = stagedChatFiles.slice();
+      if (input) input.value = '';
+      stagedChatFiles = [];
+      renderStagedChatFiles();
+      if (btn) { btn.disabled = true; btn.textContent = importOnly ? 'Đang lưu...' : 'Đang xử lý...'; }
+      if (importBtn) importBtn.disabled = true;
       try {
         await api(`/api/missions/${missionId}/chat`, {
           method: 'POST',
           body: JSON.stringify({
             message: msg,
+            files: filesToSend,
+            importOnly: Boolean(importOnly),
             agentId: agentSel ? agentSel.value : 'agent-antigravity',
             subProjectPath: subSel ? subSel.value : ''
           })
         });
         await loadMissionChat(missionId);
+        await loadMissionAttachments(missionId);
       } catch (err) {
         alert('Lỗi gửi chat: ' + err.message);
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'Gửi & Sửa'; }
+        if (importBtn) importBtn.disabled = false;
       }
     }
 
@@ -1486,6 +2188,338 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
       }
     }
 
+    // =========================================================================
+    // 3b. CURSOR-IDE STYLE CHAT SCREEN (Project workspace + Anti/Cursor composer)
+    // =========================================================================
+    let projectChatState = {
+      projectId: null,
+      subProjectPath: '',
+      agentId: 'agent-antigravity',
+      stagedFiles: [],
+      messages: [],
+      sending: false
+    };
+
+    function formatChatMarkdown(raw) {
+      const escaped = escapeHtml(String(raw || ''));
+      // Render fenced code blocks cleanly, then inline code & bold
+      return escaped
+        .replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, lang, code) =>
+          `<pre class="my-2 p-2.5 rounded-lg bg-[#1C1917] text-[#E7E5E4] font-mono text-[11px] overflow-x-auto border border-ink/40"><code>${code}</code></pre>`
+        )
+        .replace(/`([^`\n]+)`/g, '<code class="px-1 py-0.5 rounded bg-paper-2 dark:bg-slate-900 font-mono text-[11px]">$1</code>')
+        .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    }
+
+    function renderChat(c) {
+      if (!state.projects.length) {
+        c.innerHTML = `
+          <div class="p-8 rounded-2xl bg-surface dark:bg-slate-900 border border-line text-center space-y-3">
+            <i class="fa-solid fa-folder-plus text-3xl text-muted"></i>
+            <h2 class="text-lg font-bold">Chưa có Project nào</h2>
+            <p class="text-xs text-muted">Hãy thêm hoặc Scan thư mục dự án trước khi mở Chat.</p>
+          </div>`;
+        return;
+      }
+      if (!projectChatState.projectId || !state.projects.some(p => p.id === projectChatState.projectId)) {
+        projectChatState.projectId = state.projects[0].id;
+      }
+      const proj = state.projects.find(p => p.id === projectChatState.projectId) || state.projects[0];
+      const activeWs = projectChatState.subProjectPath || proj.repoPath;
+      const agentLabel = projectChatState.agentId === 'agent-cursor' ? 'Cursor' : 'Antigravity';
+
+      c.innerHTML = `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch h-[calc(100vh-9.2rem)] min-h-[500px]">
+          <!-- Left Sidebar: Project Workspace Picker (giữ nguyên chọn project gọn như IDE) -->
+          <div class="lg:col-span-3 flex flex-col rounded-2xl bg-paper-muted/70 dark:bg-slate-900 border border-line p-3 space-y-3">
+            <div class="flex items-center justify-between px-1">
+              <span class="text-[11px] font-bold uppercase tracking-[0.12em] text-muted">Projects</span>
+              <span class="text-[10px] font-mono text-muted">${state.projects.length}</span>
+            </div>
+            <div class="space-y-1 flex-1 overflow-y-auto max-h-[420px]">
+              ${state.projects.map(p => {
+                const active = p.id === proj.id;
+                return `
+                  <button type="button" onclick="selectProjectForChat('${p.id}')"
+                    data-tip="Mở đoạn chat của project ${escapeHtml(p.name)}"
+                    class="w-full px-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 ${active ? 'bg-[#D5EAC9] dark:bg-sage/30 text-ink dark:text-white font-semibold' : 'bg-surface dark:bg-slate-800 text-ink/80 dark:text-slate-300'}">
+                    <span class="truncate"><i class="fa-regular fa-folder mr-1.5 text-emerald-700 dark:text-emerald-400"></i>${escapeHtml(p.name)}</span>
+                    ${active ? '<span class="w-1.5 h-1.5 rounded-full bg-emerald-700 shrink-0"></span>' : ''}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+
+            ${(proj.subProjects && proj.subProjects.length > 0) ? `
+              <div class="pt-2 border-t border-dashed border-line dark:border-slate-800 space-y-1">
+                <label class="block text-[10px] font-semibold text-muted px-1">Workspace con</label>
+                <select id="pchat-subproj-select" onchange="projectChatState.subProjectPath = this.value; renderCurrentScreen();" class="w-full px-2.5 py-1.5 rounded-lg bg-surface dark:bg-slate-800 border border-line dark:border-slate-700 text-[11px] font-mono text-ink dark:text-white">
+                  <option value="">Toàn bộ ${escapeHtml(proj.name)}</option>
+                  ${proj.subProjects.map(sp => `<option value="${escapeHtml(sp.repoPath)}" ${projectChatState.subProjectPath === sp.repoPath ? 'selected' : ''}>${escapeHtml(sp.relativePath === '.' ? `${sp.name || 'Root'} (app chính)` : sp.relativePath)}</option>`).join('')}
+                </select>
+              </div>
+            ` : ''}
+
+            <div class="pt-2 border-t border-dashed border-line dark:border-slate-800 text-[10px] font-mono text-muted truncate px-1" title="${escapeHtml(activeWs)}">
+              ${escapeHtml(activeWs)}
+            </div>
+          </div>
+
+          <!-- Right Panel: Cursor-IDE Chat Canvas -->
+          <div class="lg:col-span-9 flex flex-col rounded-2xl bg-surface dark:bg-slate-900 border border-line overflow-hidden"
+               ondragover="event.preventDefault()"
+               ondrop="handleProjectChatDrop(event)">
+            <!-- Minimal IDE Top Bar -->
+            <div class="px-4 py-2.5 border-b border-line dark:border-slate-800 bg-paper-muted/50 dark:bg-slate-950/50 flex items-center justify-between gap-2 text-xs">
+              <div class="flex items-center gap-2 font-semibold text-ink dark:text-white">
+                <i class="fa-solid fa-comments text-sage-deep dark:text-brand-400"></i>
+                <span>${escapeHtml(proj.name)}</span>
+                <span class="text-[11px] font-mono text-muted font-normal">· ${agentLabel}</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <button type="button" onclick="navigate('integrations')" class="px-2.5 py-1 rounded-lg bg-surface dark:bg-slate-800 text-[11px] font-mono text-ink/80 dark:text-slate-200 hover:bg-paper-2" title="Cấu hình Model, Effort &amp; xem Usage trong Bot &amp; IDE">
+                  <i class="fa-solid fa-sliders mr-1 text-sage-deep"></i> Model &amp; Usage
+                </button>
+                <button type="button" onclick="clearProjectChat('${proj.id}')" class="px-2.5 py-1 rounded-lg bg-surface dark:bg-slate-800 text-[11px] text-muted hover:text-ink dark:hover:text-white" title="Xóa lịch sử hiển thị trong khung chat này">
+                  <i class="fa-regular fa-trash-can mr-1"></i> Xóa chat
+                </button>
+              </div>
+            </div>
+
+            <!-- Messages Feed -->
+            <div id="project-chat-messages" class="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 text-xs">
+              <div class="text-center text-muted py-12">Đang tải hội thoại...</div>
+            </div>
+
+            <!-- Cursor-style Unified Composer -->
+            <div class="p-3 border-t border-line dark:border-slate-800 bg-paper-muted/40 dark:bg-slate-950/40">
+              <div class="rounded-xl bg-surface dark:bg-slate-900 border-[1.5px] border-ink dark:border-slate-700 p-2.5 space-y-2 shadow-[2px_2px_0_#1C1917]">
+                <div id="project-chat-staged" class="hidden flex-wrap gap-1.5 text-[11px]"></div>
+                <textarea id="project-chat-input" rows="2"
+                  onkeydown="if(event.key==='Enter' && !event.shiftKey && !event.isComposing && event.keyCode!==229){event.preventDefault(); sendProjectChat('${proj.id}');}"
+                  placeholder="Nhắn với ${agentLabel} về ${escapeHtml(proj.name)}... (Enter để gửi, Shift+Enter xuống dòng)"
+                  class="w-full resize-none bg-transparent text-xs text-ink dark:text-white placeholder:text-muted focus:outline-none leading-relaxed"></textarea>
+                <div class="flex items-center justify-between gap-2 pt-1 border-t border-dashed border-line dark:border-slate-800">
+                  <div class="flex items-center gap-1.5">
+                    <input id="project-chat-file-input" type="file" multiple accept=".md,.txt,.pdf,.png,.jpg,.jpeg,.webp,.gif,.json" class="hidden" onchange="handleProjectChatFiles(this.files)" />
+                    <button type="button" onclick="document.getElementById('project-chat-file-input')?.click()" title="Đính kèm BRD, ảnh màn hình hoặc tài liệu (hoặc kéo thả vào chat)" class="px-2.5 py-1 rounded-lg bg-paper-2 dark:bg-slate-800 text-[11px] text-ink dark:text-slate-200 flex items-center gap-1">
+                      <i class="fa-solid fa-paperclip"></i> <span>Đính kèm</span>
+                    </button>
+                    <select id="pchat-agent-select" onchange="projectChatState.agentId = this.value; renderCurrentScreen();"
+                      data-tip="Chọn Agent trả lời trực tiếp (Antigravity hoặc Cursor)"
+                      class="px-2.5 py-1 rounded-lg bg-paper-2 dark:bg-slate-800 border-[1.5px] border-ink dark:border-slate-600 text-[11px] font-semibold text-ink dark:text-white cursor-pointer">
+                      <option value="agent-antigravity" ${projectChatState.agentId === 'agent-antigravity' ? 'selected' : ''}>Antigravity</option>
+                      <option value="agent-cursor" ${projectChatState.agentId === 'agent-cursor' ? 'selected' : ''}>Cursor</option>
+                    </select>
+                  </div>
+                  <button id="project-chat-send" type="button" onclick="sendProjectChat('${proj.id}')" class="px-3.5 py-1 rounded-lg bg-[#D5EAC9] dark:bg-sage text-ink dark:text-white text-[11px] font-semibold flex items-center gap-1.5" title="Gửi cho Agent (Enter)">
+                    <span>Gửi</span> <i class="fa-solid fa-arrow-up text-[10px]"></i>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+      loadProjectChat(proj.id);
+    }
+
+    function selectProjectForChat(projectId) {
+      projectChatState.projectId = projectId;
+      projectChatState.subProjectPath = '';
+      renderCurrentScreen();
+    }
+
+    function renderProjectChatStaged() {
+      const box = document.getElementById('project-chat-staged');
+      if (!box) return;
+      if (!projectChatState.stagedFiles.length) {
+        box.classList.add('hidden');
+        box.classList.remove('flex');
+        box.innerHTML = '';
+        return;
+      }
+      box.classList.remove('hidden');
+      box.classList.add('flex');
+      box.innerHTML = projectChatState.stagedFiles.map((f, idx) => `
+        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-paper-2 dark:bg-slate-800 border border-ink/40 text-ink dark:text-slate-200 font-mono text-[10px]">
+          <i class="fa-regular fa-file"></i> ${escapeHtml(f.name)}
+          <button type="button" onclick="projectChatState.stagedFiles.splice(${idx},1); renderProjectChatStaged();" class="no-paper-btn hover:text-rose-500">×</button>
+        </span>
+      `).join('');
+    }
+
+    async function handleProjectChatFiles(fileList) {
+      if (!fileList || !fileList.length) return;
+      for (const file of Array.from(fileList)) {
+        const contentBase64 = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read ' + file.name));
+          reader.readAsDataURL(file);
+        });
+        projectChatState.stagedFiles.push({ name: file.name, mimeType: file.type, contentBase64 });
+      }
+      renderProjectChatStaged();
+    }
+
+    function handleProjectChatDrop(event) {
+      event.preventDefault();
+      if (event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files.length) {
+        handleProjectChatFiles(event.dataTransfer.files);
+      }
+    }
+
+    async function loadProjectChat(projectId) {
+      const box = document.getElementById('project-chat-messages');
+      if (!box) return;
+      try {
+        const msgs = await api(`/api/projects/${projectId}/chat`);
+        projectChatState.messages = msgs || [];
+        if (!msgs || !msgs.length) {
+          box.innerHTML = `
+            <div class="h-full flex flex-col items-center justify-center text-center text-muted py-12 space-y-2">
+              <i class="fa-regular fa-message text-2xl opacity-50"></i>
+              <div class="text-xs font-medium text-ink/80 dark:text-slate-300">Bắt đầu chat với ${projectChatState.agentId === 'agent-cursor' ? 'Cursor' : 'Antigravity'}</div>
+              <div class="text-[11px] max-w-md">Bạn có thể hỏi về code, đính kèm BRD/ảnh hoặc bảo tạo &amp; chạy Mission trực tiếp trên PAMC.</div>
+            </div>`;
+          return;
+        }
+        box.innerHTML = msgs.map((msg, i) => {
+          const isUser = msg.sender === 'USER';
+          const isSys = msg.sender === 'SYSTEM';
+          const badge = isUser ? 'Bạn' : isSys ? 'PAMC' : (msg.agentId === 'agent-cursor' ? 'Cursor' : 'Antigravity');
+          const mMeta = msg.metadata || {};
+          const missionBadge = mMeta.missionId ? `
+            <div class="mt-2 p-2 rounded-lg bg-[#D5EAC9] dark:bg-emerald-900/30 border border-ink/50 dark:border-emerald-500/30 flex items-center justify-between gap-2">
+              <div class="text-[11px]">
+                <span class="font-bold text-ink dark:text-emerald-300">Mission: ${escapeHtml(mMeta.missionTitle || mMeta.missionId)}</span>
+                <span class="text-[10px] text-ink/75 dark:text-slate-300 ml-1.5">(${mMeta.taskCount || 0} tasks${mMeta.autoRun ? ' · đang chạy' : ''})</span>
+              </div>
+              <button type="button" onclick="openMissionDetail('${mMeta.missionId}')" class="px-2 py-0.5 rounded bg-surface dark:bg-slate-800 text-[10px] font-semibold" title="Mở chi tiết Mission vừa tạo">
+                Mở →
+              </button>
+            </div>
+          ` : '';
+          const filesLine = (msg.filesChanged && msg.filesChanged.length)
+            ? `<div class="pt-1 text-[10px] font-mono text-muted">Files: ${msg.filesChanged.map(f => escapeHtml(f)).join(', ')}</div>`
+            : '';
+          const quickDispatch = (!isUser && !isSys && !mMeta.missionId) ? `
+            <div class="pt-1 flex items-center gap-1.5">
+              <button type="button" onclick="dispatchMissionFromProjectChat('${projectId}', ${i}, false)" class="px-2 py-0.5 rounded bg-paper-2 dark:bg-slate-900 text-[10px] font-medium" title="Tạo Mission trên PAMC từ câu trả lời này">
+                + Tạo Mission
+              </button>
+              <button type="button" onclick="dispatchMissionFromProjectChat('${projectId}', ${i}, true)" class="px-2 py-0.5 rounded bg-[#D5EAC9] dark:bg-sage/40 text-[10px] font-semibold" title="Tạo Mission và kích chạy ngay trên PAMC">
+                ⚡ Tạo &amp; Chạy
+              </button>
+            </div>
+          ` : '';
+
+          if (isUser) {
+            return `
+              <div class="flex justify-end">
+                <div class="max-w-[82%] p-3 rounded-xl bg-[#E8F0E4] dark:bg-brand-600/20 border border-ink/60 dark:border-slate-700 space-y-1">
+                  <div class="text-[10px] font-mono text-muted text-right">${badge} · ${new Date(msg.createdAt).toLocaleTimeString()}</div>
+                  <div class="text-ink dark:text-slate-100 whitespace-pre-wrap leading-relaxed">${escapeHtml(msg.content)}</div>
+                </div>
+              </div>`;
+          }
+          return `
+            <div class="space-y-1.5 pb-2 border-b border-dashed border-line/70 dark:border-slate-800/80 last:border-b-0">
+              <div class="flex items-center gap-2 text-[10px] font-mono text-muted">
+                <span class="font-bold text-ink dark:text-slate-200">${badge}</span>
+                <span>${new Date(msg.createdAt).toLocaleTimeString()}</span>
+              </div>
+              <div class="text-ink dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${formatChatMarkdown(msg.content)}</div>
+              ${filesLine}
+              ${missionBadge}
+              ${quickDispatch}
+            </div>`;
+        }).join('');
+        box.scrollTop = box.scrollHeight;
+      } catch (err) {
+        box.innerHTML = `<div class="text-rose-500 text-xs">Không tải được chat: ${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    async function sendProjectChat(projectId) {
+      if (projectChatState.sending) return;
+      const inp = document.getElementById('project-chat-input');
+      const btn = document.getElementById('project-chat-send');
+      const box = document.getElementById('project-chat-messages');
+      const msg = inp ? inp.value.trim() : '';
+      if (!msg && !projectChatState.stagedFiles.length) return;
+
+      projectChatState.sending = true;
+      const files = projectChatState.stagedFiles.slice();
+      if (inp) inp.value = '';
+      projectChatState.stagedFiles = [];
+      renderProjectChatStaged();
+      if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>'; }
+      if (box) {
+        const thinking = document.createElement('div');
+        thinking.id = 'project-chat-thinking';
+        thinking.className = 'p-2.5 rounded-xl bg-paper-muted dark:bg-slate-800/60 border border-dashed border-line text-[11px] font-mono text-muted flex items-center gap-2';
+        thinking.innerHTML = `<i class="fa-solid fa-circle-notch fa-spin text-sage-deep"></i> <span>${projectChatState.agentId === 'agent-cursor' ? 'Cursor' : 'Antigravity'} đang suy nghĩ...</span>`;
+        box.appendChild(thinking);
+        box.scrollTop = box.scrollHeight;
+      }
+
+      try {
+        const res = await api(`/api/projects/${projectId}/chat`, {
+          method: 'POST',
+          body: JSON.stringify({
+            message: msg,
+            agentId: projectChatState.agentId,
+            subProjectPath: projectChatState.subProjectPath,
+            files
+          })
+        });
+        if (res && res.quotaAlert) {
+          showQuotaAlert(res.quotaAlert);
+        }
+        await loadProjectChat(projectId);
+        await refreshData();
+      } catch (err) {
+        alert('Lỗi gửi chat: ' + err.message);
+      } finally {
+        projectChatState.sending = false;
+        document.getElementById('project-chat-thinking')?.remove();
+        if (btn) { btn.disabled = false; btn.innerHTML = '<span>Gửi</span> <i class="fa-solid fa-arrow-up text-[10px]"></i>'; }
+      }
+    }
+
+    async function dispatchMissionFromProjectChat(projectId, msgIndex, autoRun) {
+      const msg = projectChatState.messages[msgIndex];
+      if (!msg) return;
+      const firstLine = String(msg.content || '').split('\n').find(l => l.trim()) || 'Mission from Chat';
+      const title = firstLine.replace(/^[#*\-\s]+/, '').slice(0, 90) || 'Mission from Chat';
+      try {
+        const res = await api(`/api/projects/${projectId}/chat/dispatch-mission`, {
+          method: 'POST',
+          body: JSON.stringify({
+            title,
+            description: msg.content,
+            subProjectPath: projectChatState.subProjectPath,
+            autoRun: Boolean(autoRun)
+          })
+        });
+        await loadProjectChat(projectId);
+        await refreshData();
+        if (res?.mission?.id && autoRun) {
+          openMissionDetail(res.mission.id);
+        }
+      } catch (err) {
+        alert('Không tạo được Mission: ' + err.message);
+      }
+    }
+
+    async function clearProjectChat(projectId) {
+      if (!confirm('Xóa lịch sử chat của Project này?')) return;
+      await api(`/api/projects/${projectId}/chat`, { method: 'DELETE' });
+      await loadProjectChat(projectId);
+    }
+
     // 4. TASK BOARD SCREEN
     function renderTaskBoard(c) {
       const columns = ['BACKLOG', 'READY', 'ASSIGNED', 'IN_PROGRESS', 'REVIEW', 'VERIFIED', 'DONE'];
@@ -1538,37 +2572,133 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
     }
 
     // 6. AGENT MANAGEMENT
-    function renderAgents(c) {
+    async function loadAgentModelUsageInto(containerId) {
+      let modelsData = { cursor: { models: [{ id: 'auto', label: 'Auto' }] }, antigravity: { models: [{ id: 'default', label: 'IDE Default' }] } };
+      let usageData = { usage: [], quotaNote: '' };
+      try {
+        [modelsData, usageData] = await Promise.all([
+          api('/api/agents/models'),
+          api('/api/agents/usage')
+        ]);
+      } catch (e) {
+        console.warn('Agents metadata load warning:', e);
+      }
+      const usageMap = new Map((usageData.usage || []).map(u => [u.agentId, u]));
+      const wrap = document.getElementById(containerId);
+      if (!wrap) return;
+
+      wrap.innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          ${state.agents.map(a => {
+            const u = usageMap.get(a.id) || {};
+            const cfg = u.activeConfig || {};
+            const currentModel = cfg.modelId || (a.provider === 'cursor' ? 'auto' : 'default');
+            const currentEffort = cfg.metadata?.effort || 'default';
+            const isCursor = a.provider === 'cursor';
+            const isAnti = a.provider === 'antigravity';
+            const modelChoices = isCursor
+              ? (modelsData.cursor?.models || [{ id: 'auto', label: 'Auto' }])
+              : isAnti
+                ? (modelsData.antigravity?.models || [{ id: 'default', label: 'IDE Default' }])
+                : [{ id: 'default', label: 'Default' }];
+            const avgSec = u.avgDurationMs ? (u.avgDurationMs / 1000).toFixed(1) + 's' : '—';
+
+            return `
+              <div class="p-4 rounded-xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 space-y-3 flex flex-col justify-between">
+                <div class="space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <span class="font-bold text-sm text-ink dark:text-white">${escapeHtml(a.name)}</span>
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono ${a.status === 'IDLE' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20' : a.status === 'BUSY' ? 'bg-amber-500/10 text-amber-600' : 'bg-line dark:bg-slate-700 text-muted'}">${a.status}</span>
+                  </div>
+                  <div class="text-[11px] text-muted dark:text-slate-400">Provider: <span class="text-ink dark:text-slate-200 capitalize font-medium">${escapeHtml(a.provider)}</span> · Runtime: <span class="font-mono uppercase">${escapeHtml(a.runtime)}</span></div>
+
+                  <!-- Model & Reasoning Effort Selector -->
+                  <div class="p-2.5 rounded-lg bg-paper-muted/70 dark:bg-slate-800/60 border border-dashed border-line dark:border-slate-700 space-y-2">
+                    <div class="flex items-center justify-between text-[10px] font-mono text-muted">
+                      <span>MODEL &amp; SUY LUẬN</span>
+                      ${cfg.configFingerprint ? `<span title="Config Fingerprint">${escapeHtml(cfg.configFingerprint.slice(0, 8))}</span>` : ''}
+                    </div>
+                    <select id="agent-model-${a.id}" class="w-full px-2 py-1.5 rounded-lg bg-surface dark:bg-slate-900 border border-line dark:border-slate-700 text-[11px] font-mono text-ink dark:text-white">
+                      ${modelChoices.map(m => `<option value="${escapeHtml(m.id)}" ${m.id === currentModel ? 'selected' : ''}>${escapeHtml(m.label || m.id)}</option>`).join('')}
+                    </select>
+                    <div class="flex items-center gap-2">
+                      <select id="agent-effort-${a.id}" class="flex-1 px-2 py-1 rounded-lg bg-surface dark:bg-slate-900 border border-line dark:border-slate-700 text-[11px] font-mono text-ink dark:text-white" ${(isCursor || isAnti) ? '' : 'disabled'}>
+                        <option value="default" ${currentEffort === 'default' ? 'selected' : ''}>Effort: Default</option>
+                        <option value="low" ${currentEffort === 'low' ? 'selected' : ''}>Effort: Low</option>
+                        <option value="medium" ${currentEffort === 'medium' ? 'selected' : ''}>Effort: Medium</option>
+                        <option value="high" ${currentEffort === 'high' ? 'selected' : ''}>Effort: High</option>
+                        <option value="xhigh" ${currentEffort === 'xhigh' ? 'selected' : ''}>Effort: Extra High</option>
+                      </select>
+                      <button type="button" onclick="saveAgentModelConfig('${a.id}')" class="px-2.5 py-1 rounded-lg bg-sage text-white text-[11px] font-semibold hover:bg-sage-deep">Lưu</button>
+                    </div>
+                    ${isAnti ? `<div class="text-[10px] text-muted leading-snug"><code>agentapi</code> chỉ nhận <code>--model</code> lúc tạo thread mới; chưa có cờ <code>--effort</code> hay API đọc <b>View Usage</b> từ IDE gốc.</div>` : ''}
+                  </div>
+
+                  <!-- PAMC Usage & Quota Stats -->
+                  <div class="grid grid-cols-3 gap-1.5 text-center font-mono">
+                    <div class="p-1.5 rounded bg-paper-2/60 dark:bg-slate-800/70">
+                      <div class="text-[10px] text-muted">Lượt chạy</div>
+                      <div class="text-xs font-bold text-ink dark:text-white">${u.totalTasks || 0}</div>
+                    </div>
+                    <div class="p-1.5 rounded bg-paper-2/60 dark:bg-slate-800/70">
+                      <div class="text-[10px] text-muted">Done/Fail</div>
+                      <div class="text-xs font-bold"><span class="text-emerald-700 dark:text-emerald-400">${u.doneTasks || 0}</span>/<span class="text-rose-600 dark:text-rose-400">${u.failedTasks || 0}</span></div>
+                    </div>
+                    <div class="p-1.5 rounded bg-paper-2/60 dark:bg-slate-800/70">
+                      <div class="text-[10px] text-muted">Quota Hit</div>
+                      <div class="text-xs font-bold ${(u.quotaHits || 0) > 0 ? 'text-amber-600' : 'text-ink dark:text-white'}">${u.quotaHits || 0}</div>
+                    </div>
+                  </div>
+                  <div class="flex items-center justify-between text-[10px] font-mono text-muted px-0.5">
+                    <span>Avg: ${avgSec}</span>
+                    <span>Tokens: ${(u.tokensUsed || 0).toLocaleString()}</span>
+                    <span>Cost: $${Number(u.costUsd || 0).toFixed(3)}</span>
+                  </div>
+                </div>
+
+                <div class="pt-2 border-t border-line dark:border-slate-800 flex items-center justify-between text-[10px] text-muted/80 dark:text-slate-500 font-mono">
+                  <span>Adaptive · ${escapeHtml(a.provider)}</span>
+                  <button onclick="sendHeartbeat('${a.id}')" class="text-brand-600 dark:text-brand-400 hover:underline">Ping Heartbeat</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+        ${usageData.quotaNote ? `<div class="mt-3 p-2.5 rounded-lg bg-paper-muted/60 dark:bg-slate-800/40 border border-dashed border-line text-[11px] text-muted"><i class="fa-solid fa-circle-info mr-1"></i> ${escapeHtml(usageData.quotaNote)}</div>` : ''}
+      `;
+    }
+
+    async function renderAgents(c) {
       c.innerHTML = `
         <div class="flex items-center justify-between">
           <div>
-            <h1 class="text-xl font-bold text-ink dark:text-white">Agent Registry</h1>
-            <p class="text-xs text-muted dark:text-slate-400 mt-1">Multi-IDE agent capabilities, runtime protocols, and specializations</p>
+            <h1 class="text-xl font-bold text-ink dark:text-white">Bot &amp; IDE Registry</h1>
+            <p class="text-xs text-muted dark:text-slate-400 mt-1">Cấu hình Model, mức độ suy luận (Effort) và theo dõi Usage thực tế qua PAMC</p>
           </div>
           <button onclick="openRegisterAgentModal()" class="px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs text-white font-medium flex items-center gap-2">
             <i class="fa-solid fa-plus"></i> Register Agent
           </button>
         </div>
-        <div class="grid grid-cols-3 gap-4">
-          ${state.agents.map(a => `
-            <div class="p-5 rounded-xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 space-y-3">
-              <div class="flex items-center justify-between">
-                <span class="font-bold text-sm text-ink dark:text-white">${a.name}</span>
-                <span class="px-2 py-0.5 rounded text-[10px] font-mono ${a.status === 'IDLE' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : a.status === 'BUSY' ? 'bg-amber-500/10 text-amber-400' : 'bg-line dark:bg-slate-700 text-muted dark:text-slate-400'}">${a.status}</span>
-              </div>
-              <div class="text-xs text-muted dark:text-slate-400">Provider: <span class="text-ink/90 dark:text-slate-200 capitalize">${a.provider}</span> | Runtime: <span class="text-brand-300 font-mono uppercase">${a.runtime}</span></div>
-              <div class="text-xs text-muted dark:text-slate-400">Role: <span class="text-ink/90 dark:text-slate-200 font-medium">${a.role}</span></div>
-              <div class="flex flex-wrap gap-1">
-                ${a.specializations.map(s => `<span class="px-1.5 py-0.5 rounded bg-paper-2 dark:bg-slate-800 text-brand-300 font-mono text-[9px]">${s}</span>`).join('')}
-              </div>
-              <div class="pt-2 border-t border-line dark:border-slate-800 flex items-center justify-between text-[10px] text-muted/80 dark:text-slate-500 font-mono">
-                <span>Heartbeat: Active</span>
-                <button onclick="sendHeartbeat('${a.id}')" class="text-brand-400 hover:underline">Ping Heartbeat</button>
-              </div>
-            </div>
-          `).join('')}
-        </div>
+        <div id="agents-grid-wrap" class="text-xs text-muted py-6">Đang tải danh sách model và usage...</div>
       `;
+      await loadAgentModelUsageInto('agents-grid-wrap');
+    }
+
+    async function saveAgentModelConfig(agentId) {
+      const modelEl = document.getElementById(`agent-model-${agentId}`);
+      const effortEl = document.getElementById(`agent-effort-${agentId}`);
+      const modelId = modelEl ? modelEl.value : 'default';
+      const effort = effortEl ? effortEl.value : 'default';
+      try {
+        const res = await api(`/api/agents/${agentId}/model-config`, {
+          method: 'POST',
+          body: JSON.stringify({ modelId, effort })
+        });
+        alert(`Đã lưu cấu hình model "${modelId}" (${effort}) — Fingerprint: ${res.config?.configFingerprint || ''}`);
+        renderCurrentScreen();
+      } catch (err) {
+        alert('Lỗi lưu model config: ' + err.message);
+      }
     }
 
     // 10. WORKSPACE MONITOR
@@ -1630,7 +2760,7 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
               </button>
             </div>
           </div>
-          <div class="grid grid-cols-3 gap-6">
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <div class="col-span-2 p-5 rounded-xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 space-y-4">
               <h2 class="text-sm font-bold text-ink/75 dark:text-slate-300 font-mono">Working Tree Status (${git.branch})</h2>
               <div class="space-y-2">
@@ -1883,7 +3013,7 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
               <div class="space-y-1 text-xs font-mono">
                 <div class="text-muted dark:text-slate-400">ID: <span class="text-ink/90 dark:text-slate-200">${a.id}</span></div>
                 <div class="text-muted dark:text-slate-400">Protocol Runtime: <span class="text-cyan-400 uppercase">${a.runtime}</span></div>
-                <div class="text-muted dark:text-slate-400">Role: <span class="text-ink/90 dark:text-slate-200">${a.role}</span></div>
+                <div class="text-muted dark:text-slate-400">Routing: <span class="text-ink/90 dark:text-slate-200">Adaptive (PAGBR)</span></div>
                 <div class="text-muted dark:text-slate-400">Policy: <span class="text-emerald-400">${a.permissionPolicy}</span></div>
                 <div class="text-muted dark:text-slate-400">Last Heartbeat: <span class="text-ink/75 dark:text-slate-300">${a.lastHeartbeat ? Math.round((Date.now() - a.lastHeartbeat) / 1000) + 's ago' : 'Never'}</span></div>
               </div>
@@ -1968,7 +3098,7 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
             </div>
           </div>
 
-          <div class="grid grid-cols-3 gap-6">
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <div class="p-5 rounded-xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 space-y-3">
               <h2 class="text-xs font-bold uppercase tracking-wider text-ink/75 dark:text-slate-300 font-mono">Current Branch Info</h2>
               <div class="space-y-1.5 text-xs font-mono">
@@ -2002,7 +3132,10 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
           body: JSON.stringify({ repoPath: repoPath.trim() || undefined })
         });
         alert('✓ Pull thành công:\n' + (res.output || 'Already up to date.'));
-        renderCurrentScreen();
+        const pChatDraft = document.getElementById('project-chat-input')?.value || '';
+        if (!(state.currentScreen === 'chat' && (preserve.activeId === 'project-chat-input' || pChatDraft))) {
+          renderCurrentScreen();
+        }
       } catch (err) {
         alert('✗ Pull lỗi: ' + err.message);
       }
@@ -2022,7 +3155,10 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
           })
         });
         alert('✓ Merge branch thành công:\n' + (res.output || 'Merged.'));
-        renderCurrentScreen();
+        const pChatDraft = document.getElementById('project-chat-input')?.value || '';
+        if (!(state.currentScreen === 'chat' && (preserve.activeId === 'project-chat-input' || pChatDraft))) {
+          renderCurrentScreen();
+        }
       } catch (err) {
         alert('✗ Merge branch lỗi: ' + err.message);
       }
@@ -2408,41 +3544,52 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
       }
     }
 
-    function renderIntegrations(c) {
+    async function renderIntegrations(c) {
       c.innerHTML = `
-        <div class="p-5 rounded-xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 space-y-6">
-          <div class="flex items-center justify-between">
-            <div>
-              <h1 class="text-xl font-bold text-ink dark:text-white">IDE & Tool Integrations (Decision Q4)</h1>
-              <p class="text-xs text-muted dark:text-slate-400">Truthful integration plane: Native Cursor CLI, Cursor MCP Database, Antigravity ACP, and Claude Code (Mandate V3)</p>
-            </div>
-            <button onclick="refreshData()" class="px-3 py-1.5 rounded-lg bg-paper-2 dark:bg-slate-800 hover:bg-line dark:hover:bg-slate-700 text-ink/75 dark:text-slate-300 text-xs font-mono flex items-center gap-1.5 border border-line dark:border-slate-700">
-              <i class="fa-solid fa-arrows-rotate"></i> Re-check Status
-            </button>
-          </div>
-
-          <!-- Highlight: Cursor Database MCP Connection -->
-          <div class="p-4 rounded-xl bg-gradient-to-r from-brand-950/60 to-slate-900 border border-brand-500/30 space-y-3">
+        <div class="space-y-4">
+          <div class="p-4 rounded-xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 space-y-3">
             <div class="flex items-center justify-between">
-              <div class="flex items-center gap-2.5">
-                <div class="w-8 h-8 rounded-lg bg-brand-500/20 border border-brand-500/40 flex items-center justify-center text-brand-400 font-bold">
-                  <i class="fa-solid fa-database"></i>
-                </div>
-                <div>
-                  <h2 class="text-sm font-bold text-ink dark:text-white">Cursor Database Bridge (MCP)</h2>
-                  <p class="text-[11px] text-muted dark:text-slate-400">Model Context Protocol JSON-RPC 2.0 stdio server for direct Cursor IDE database access</p>
-                </div>
+              <div>
+                <h1 class="text-lg font-bold text-ink dark:text-white">Model, Suy luận &amp; Usage theo Agent</h1>
+                <p class="text-xs text-muted dark:text-slate-400">Chọn model / mức suy luận (áp dụng cho Chat &amp; Agent) và theo dõi lượt chạy thực tế qua PAMC</p>
               </div>
-              <button onclick="connectCursorDb()" class="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-medium flex items-center gap-1.5 shadow transition">
-                <i class="fa-solid fa-plug-circle-bolt"></i> Auto-Configure Cursor MCP
+              <button onclick="refreshData()" class="px-3 py-1.5 rounded-lg bg-paper-2 dark:bg-slate-800 hover:bg-line dark:hover:bg-slate-700 text-ink/75 dark:text-slate-300 text-xs font-mono flex items-center gap-1.5 border border-line dark:border-slate-700">
+                <i class="fa-solid fa-arrows-rotate"></i> Làm mới
               </button>
             </div>
-            <div class="text-xs font-mono text-ink/75 dark:text-slate-300 grid grid-cols-1 md:grid-cols-3 gap-2 pt-1">
-              <div class="p-2 rounded bg-paper-muted dark:bg-slate-950/60 border border-line dark:border-slate-800"><span class="text-muted/80 dark:text-slate-500">Config:</span> ~/.cursor/mcp.json</div>
-              <div class="p-2 rounded bg-paper-muted dark:bg-slate-950/60 border border-line dark:border-slate-800"><span class="text-muted/80 dark:text-slate-500">Server:</span> pamc-database</div>
-              <div class="p-2 rounded bg-paper-muted dark:bg-slate-950/60 border border-line dark:border-slate-800"><span class="text-muted/80 dark:text-slate-500">Safety:</span> DatabasePolicyGuard (Q14)</div>
-            </div>
+            <div id="integrations-agent-models" class="text-xs text-muted py-2">Đang tải danh sách model và usage...</div>
           </div>
+
+          <div class="p-4 rounded-xl bg-surface dark:bg-slate-900 border border-line dark:border-slate-800 space-y-4">
+            <div class="flex items-center justify-between">
+              <div>
+                <h2 class="text-base font-bold text-ink dark:text-white">IDE &amp; Tool Integrations</h2>
+                <p class="text-xs text-muted dark:text-slate-400">Native Cursor CLI, Cursor MCP Database, Antigravity ACP, và Claude Code</p>
+              </div>
+            </div>
+
+            <!-- Highlight: Cursor Database MCP Connection -->
+            <div class="p-4 rounded-xl bg-paper-muted/80 dark:bg-slate-950/60 border border-line dark:border-brand-500/30 space-y-3">
+              <div class="flex items-center justify-between gap-3 flex-wrap">
+                <div class="flex items-center gap-2.5">
+                  <div class="w-8 h-8 rounded-lg bg-sage-soft dark:bg-brand-500/20 border border-ink/40 dark:border-brand-500/40 flex items-center justify-center text-sage-deep dark:text-brand-400 font-bold">
+                    <i class="fa-solid fa-database"></i>
+                  </div>
+                  <div>
+                    <h3 class="text-sm font-bold text-ink dark:text-white">Cursor Database Bridge (MCP)</h3>
+                    <p class="text-[11px] text-muted dark:text-slate-400">Model Context Protocol JSON-RPC 2.0 stdio server cho Cursor IDE</p>
+                  </div>
+                </div>
+                <button onclick="connectCursorDb()" class="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-medium flex items-center gap-1.5 shadow transition">
+                  <i class="fa-solid fa-plug-circle-bolt"></i> Auto-Configure Cursor MCP
+                </button>
+              </div>
+              <div class="text-xs font-mono text-ink/75 dark:text-slate-300 grid grid-cols-1 md:grid-cols-3 gap-2 pt-1">
+                <div class="p-2 rounded bg-surface dark:bg-slate-900 border border-line dark:border-slate-800"><span class="text-muted">Config:</span> ~/.cursor/mcp.json</div>
+                <div class="p-2 rounded bg-surface dark:bg-slate-900 border border-line dark:border-slate-800"><span class="text-muted">Server:</span> pamc-database</div>
+                <div class="p-2 rounded bg-surface dark:bg-slate-900 border border-line dark:border-slate-800"><span class="text-muted">Safety:</span> DatabasePolicyGuard (Q14)</div>
+              </div>
+            </div>
 
           <div class="space-y-3">
             ${state.integrations.map(i => {
@@ -2480,8 +3627,10 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
               `;
             }).join('')}
           </div>
+          </div>
         </div>
       `;
+      await loadAgentModelUsageInto('integrations-agent-models');
     }
     function renderSecurity(c) {
       c.innerHTML = `
@@ -2670,7 +3819,7 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
         </div>
         <div class="space-y-3 text-xs">
           <div class="flex gap-2">
-            <input id="scan-root-path" type="text" value="/Users/it/Documents" class="flex-1 px-3 py-2 rounded-lg bg-paper-2 dark:bg-slate-800 border border-line dark:border-slate-700 text-ink dark:text-white font-mono" />
+            <input id="scan-root-path" type="text" value="" placeholder="VD: ~/Documents hoặc D:\\Projects" class="flex-1 px-3 py-2 rounded-lg bg-paper-2 dark:bg-slate-800 border border-line dark:border-slate-700 text-ink dark:text-white font-mono" />
             <button onclick="runProjectScan()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Quét (Scan)</button>
           </div>
           <div id="scan-results-list" class="max-h-72 overflow-y-auto space-y-2 border border-line dark:border-slate-800 rounded-lg p-2 bg-paper-muted dark:bg-slate-950/60">
@@ -2952,33 +4101,94 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
       }
     }
 
+    async function confirmLocalOnlyMission(missionId) {
+      if (!confirm('Xác nhận hoàn tất ở Local (không push lên remote)?')) return;
+      try {
+        await api(`/api/missions/${missionId}/deliver`, {
+          method: 'POST',
+          body: JSON.stringify({ deliveryUrl: 'local://no-push' })
+        });
+        await refreshData();
+      } catch (err) {
+        alert('Xác nhận thất bại: ' + err.message);
+      }
+    }
+
     async function triggerRunMission(missionId) {
-      const btn = document.getElementById(`btn-run-mission-${missionId}`);
+      return triggerRerunMission(missionId);
+    }
+
+    async function saveMissionAgentChats(missionId) {
+      const cursorChatId = (document.getElementById('bind-cursor-chat-id')?.value || '').trim();
+      const cursorChatName = (document.getElementById('bind-cursor-chat-name')?.value || '').trim();
+      const antigravityConversationId = (document.getElementById('bind-anti-convo-id')?.value || '').trim();
+      try {
+        const res = await api(`/api/missions/${missionId}/agent-chats`, {
+          method: 'PATCH',
+          body: JSON.stringify({ cursorChatId, cursorChatName, antigravityConversationId })
+        });
+        handleStreamChunk({
+          provider: 'system',
+          kind: 'system',
+          chunk: `▶ Bound chats — Cursor ${res.cursorChatId || '—'} / Anti ${res.antigravityConversationId || '—'}`
+        });
+        await refreshData();
+      } catch (err) {
+        alert('Lưu bind chat lỗi: ' + err.message);
+      }
+    }
+
+    async function createMissionCursorChat(missionId) {
+      const name = (document.getElementById('bind-cursor-chat-name')?.value || '').trim() || 'ACFC App';
+      try {
+        const res = await api(`/api/missions/${missionId}/agent-chats/create-cursor`, {
+          method: 'POST',
+          body: JSON.stringify({ cursorChatName: name })
+        });
+        const idEl = document.getElementById('bind-cursor-chat-id');
+        const nameEl = document.getElementById('bind-cursor-chat-name');
+        if (idEl) idEl.value = res.cursorChatId || '';
+        if (nameEl) nameEl.value = res.cursorChatName || name;
+        handleStreamChunk({
+          provider: 'system',
+          kind: 'system',
+          chunk: `▶ Created Cursor chat ${res.cursorChatId} (“${res.cursorChatName}”)`
+        });
+        await refreshData();
+      } catch (err) {
+        alert('Tạo Cursor chat lỗi: ' + err.message);
+      }
+    }
+
+    async function triggerRerunMission(missionId) {
+      const btn = document.getElementById(`btn-rerun-mission-${missionId}`) || document.getElementById(`btn-run-mission-${missionId}`);
       if (btn) {
         btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang chạy...';
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang kick...';
       }
       try {
-        const res = await api(`/api/missions/${missionId}/run`, {
+        const res = await api(`/api/missions/${missionId}/rerun`, {
           method: 'POST',
           body: JSON.stringify({ autoDeliver: true })
         });
-        if (res.status === 'COMPLETED') {
-          alert(`Mission hoàn thành!\nDelivery: ${res.deliveryUrl || 'Đã chạy xong'}`);
-        } else if (res.status === 'WAITING_APPROVAL') {
-          alert(`Mission đang tạm dừng chờ duyệt ở task: ${res.pausedTaskId || 'High-Risk Task'}\nVui lòng vào tab "Cổng chờ" để duyệt.`);
-        } else if (res.status === 'FAILED') {
-          alert(`Mission bị dừng do lỗi: ${res.message}`);
+        if (res.status === 'STARTED') {
+          handleStreamChunk({
+            provider: 'system',
+            chunk: `▶ ${res.message || 'Đã kick Autonomous'} (reset ${ (res.resetTaskIds || []).length } bước)`
+          });
         } else {
-          alert(`Kết quả chạy Mission: ${res.status}`);
+          alert(res.message || res.error || 'Rerun thất bại');
         }
         await refreshData();
+        // Poll nhẹ để badge pulse cập nhật khi Cursor lên
+        setTimeout(() => refreshData(), 3000);
+        setTimeout(() => refreshData(), 8000);
       } catch (err) {
-        alert('Lỗi chạy Mission: ' + err.message);
+        alert('Lỗi chạy lại: ' + err.message);
       } finally {
         if (btn) {
           btn.disabled = false;
-          btn.innerHTML = '<i class="fa-solid fa-play"></i> Run Autonomous Mission';
+          btn.innerHTML = '<i class="fa-solid fa-rotate-right"></i> Chạy lại';
         }
       }
     }
@@ -2998,20 +4208,108 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
       }
     }
 
-    function handleStreamChunk(payload) {
+    function streamKindClass(kind) {
+      if (kind === 'tool') return 'border-amber-500/30 bg-amber-500/5 text-amber-100';
+      if (kind === 'thinking') return 'border-violet-500/30 bg-violet-500/5 text-violet-100/90 italic';
+      if (kind === 'error') return 'border-rose-500/40 bg-rose-500/10 text-rose-200';
+      if (kind === 'system') return 'border-slate-600/50 bg-slate-800/40 text-slate-300';
+      if (kind === 'user') return 'border-sky-500/30 bg-sky-500/5 text-sky-100';
+      return 'border-emerald-500/25 bg-emerald-500/5 text-emerald-100';
+    }
+
+    function streamKindLabel(kind, provider) {
+      if (kind === 'tool') return 'tool';
+      if (kind === 'thinking') return 'thinking';
+      if (kind === 'error') return 'error';
+      if (kind === 'system') return 'system';
+      if (kind === 'user') return 'you';
+      return provider || 'assistant';
+    }
+
+    function appendLiveStreamLine(entry) {
+      state.liveStreamLines.push(entry);
+      if (state.liveStreamLines.length > 300) {
+        state.liveStreamLines = state.liveStreamLines.slice(-300);
+      }
       const term = document.getElementById('live-stream-terminal');
       if (!term) return;
-      const line = document.createElement('div');
-      const time = new Date().toLocaleTimeString();
-      line.className = 'leading-relaxed text-ink/75 dark:text-slate-300';
-      line.innerHTML = `<span class="text-muted/80 dark:text-slate-500">[${time}] [${payload.provider || 'agent'}]</span> ${escapeHtml(payload.chunk || '')}`;
-      term.appendChild(line);
+      if (term.dataset.empty === '1') {
+        term.innerHTML = '';
+        term.dataset.empty = '0';
+      }
+      term.appendChild(buildLiveStreamNode(entry));
       term.scrollTop = term.scrollHeight;
     }
 
-    function clearLiveLogs() {
+    function buildLiveStreamNode(entry) {
+      const wrap = document.createElement('div');
+      wrap.className = `rounded-lg border px-2.5 py-1.5 ${streamKindClass(entry.kind)}`;
+      const time = new Date(entry.ts || Date.now()).toLocaleTimeString();
+      wrap.innerHTML = `<div class="flex items-center gap-2 text-[10px] opacity-70 font-mono mb-0.5">
+        <span>${escapeHtml(time)}</span>
+        <span class="uppercase tracking-wide">${escapeHtml(streamKindLabel(entry.kind, entry.provider))}</span>
+        ${entry.toolName ? `<span>· ${escapeHtml(entry.toolName)}</span>` : ''}
+      </div>
+      <div class="whitespace-pre-wrap break-words font-sans text-[12px]">${escapeHtml(entry.text || '')}</div>`;
+      return wrap;
+    }
+
+    function renderLiveStreamTerminal() {
       const term = document.getElementById('live-stream-terminal');
-      if (term) term.innerHTML = '<div class="text-muted/80 dark:text-slate-500">// Stream cleared.</div>';
+      if (!term) return;
+      if (!state.liveStreamLines.length) {
+        term.dataset.empty = '1';
+        term.innerHTML = '<div class="text-muted/80 dark:text-slate-500 font-mono text-[11px] opacity-70">Chưa có log. Khi Cursor/Anti chạy, tin nhắn / tool / suy nghĩ sẽ hiện ở đây như cửa sổ chat.</div>';
+        return;
+      }
+      term.dataset.empty = '0';
+      term.innerHTML = '';
+      state.liveStreamLines.forEach((e) => term.appendChild(buildLiveStreamNode(e)));
+      term.scrollTop = term.scrollHeight;
+    }
+
+    function handleStreamChunk(payload) {
+      const raw = String(payload.chunk || '');
+      if (!raw.trim()) return;
+      // Skip pure heartbeat noise
+      if (/^heartbeat\b/i.test(raw.trim())) return;
+
+      let kind = payload.kind || 'assistant';
+      let text = raw;
+      // Client-side parse if adapter sent raw JSON line
+      if (!payload.kind) {
+        try {
+          const obj = JSON.parse(raw);
+          if (obj && typeof obj === 'object') {
+            const t = obj.type || obj.role || '';
+            if (String(t).toLowerCase().includes('tool')) kind = 'tool';
+            else if (String(t).toLowerCase().includes('think')) kind = 'thinking';
+            else if (String(t).toLowerCase() === 'user') kind = 'user';
+            else kind = 'assistant';
+            text =
+              (typeof obj.text === 'string' && obj.text) ||
+              (typeof obj.content === 'string' && obj.content) ||
+              (obj.message && typeof obj.message === 'object' && (obj.message.content || obj.message.text)) ||
+              raw;
+            if (Array.isArray(text)) {
+              text = text.map((c) => (typeof c === 'string' ? c : c?.text || '')).join('\n');
+            }
+          }
+        } catch (_) {}
+      }
+
+      appendLiveStreamLine({
+        ts: Date.now(),
+        provider: payload.provider || 'agent',
+        kind,
+        toolName: payload.toolName,
+        text: String(text).slice(0, 4000)
+      });
+    }
+
+    function clearLiveLogs() {
+      state.liveStreamLines = [];
+      renderLiveStreamTerminal();
     }
 
     function escapeHtml(str) {
@@ -3167,14 +4465,146 @@ ${(m.acceptanceCriteria || []).map((ac, i) => `- AC${i + 1}: ${ac}`).join('\n') 
       syncThemeToggleIcon();
     }
 
+    function describeElementForTooltip(el) {
+      if (!el) return '';
+      if (el.dataset && el.dataset.tip) return el.dataset.tip;
+      const nativeTitle = el.getAttribute && el.getAttribute('title');
+      if (nativeTitle) {
+        el.dataset.tip = nativeTitle;
+        el.removeAttribute('title');
+        return nativeTitle;
+      }
+      const screenMap = {
+        missions: 'Trung tâm điều phối Mission, theo dõi pipeline đa agent và cổng duyệt',
+        projects: 'Quản lý danh sách dự án, Project Memory và scan thư mục repo',
+        'task-board': 'Xem toàn bộ task theo trạng thái READY, RUNNING, REVIEW, DONE',
+        chat: 'Khung Chat riêng như IDE: chọn Anti hoặc Cursor để trao đổi, đính kèm tài liệu và ra lệnh tạo/chạy Mission',
+        git: 'Kiểm tra nhánh Git, diff thay đổi và lịch sử commit của dự án',
+        'pull-requests': 'Quản lý Pull / Merge Request và kiểm tra điều kiện trước khi đẩy code',
+        integrations: 'Kết nối Antigravity, Cursor, Claude Code và đồng bộ phiên làm việc từ IDE',
+        overview: 'Thống kê nhanh số lượng dự án, task, agent đang hoạt động và cảnh báo hệ thống',
+        agents: 'Danh sách các AI Agent (Antigravity, Cursor, Claude) và vai trò phụ trách',
+        'agent-monitor': 'Theo dõi nhịp sống (heartbeat), trạng thái chạy và phát hiện task bị treo',
+        workspace: 'Xem và giải phóng khóa file (file lock) đang giữ bởi các agent',
+        quality: 'Kiểm tra các cổng chất lượng (lint, unit test, typecheck, secret scan)',
+        review: 'Xem đánh giá tự động và duyệt các thay đổi code rủi ro cao',
+        'db-policies': 'Quy tắc bảo vệ Database & kiểm soát truy vấn SQL an toàn',
+        security: 'Quản lý phân quyền RBAC, phiên đăng nhập và nhật ký bảo mật',
+        settings: 'Cấu hình hệ thống PAMC, biến môi trường và sao lưu dữ liệu'
+      };
+      const screen = el.dataset && el.dataset.screen;
+      if (screen && screenMap[screen]) return screenMap[screen];
+
+      const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      const onclick = (el.getAttribute && el.getAttribute('onclick')) || '';
+      if (!text && !onclick) return '';
+
+      if (/^Làm mới$/i.test(text) || onclick.includes('refreshData')) return 'Tải lại dữ liệu mới nhất từ PAMC Server';
+      if (onclick.includes('openImportIdeModal') || text.includes('Đọc từ IDE')) return 'Quét các cuộc hội thoại có sẵn từ Antigravity / Cursor để nhập thành Mission';
+      if (onclick.includes('openCreateMissionModal') || text.includes('Tạo Mission')) return 'Tạo một Mission mới cho dự án và tự động lập kế hoạch DAG';
+      if (onclick.includes('triggerRunMission') || /^Chạy$/i.test(text) || text.includes('Chạy tiếp')) return 'Khởi chạy hoặc chạy tiếp các task đang sẵn sàng trong Mission';
+      if (onclick.includes('rerunMission') || text.includes('Rerun')) return 'Reset các task lỗi/treo về READY và chạy lại Mission tự động';
+      if (onclick.includes('sendMissionChat(missionId, true') || text.includes('Lưu vào folder')) return 'Chỉ lưu file đính kèm và ghi chú vào docs/missions/<slug>/ (chưa gọi agent)';
+      if (onclick.includes('sendMissionChat') || text.includes('Gửi & Sửa')) return 'Lưu file đính kèm (nếu có) và gửi yêu cầu trực tiếp cho Agent thực hiện';
+      if (onclick.includes('clearMissionChat') || text.includes('Xóa chat')) return 'Xóa lịch sử hiển thị trong khung chat của Mission này';
+      if (onclick.includes('saveMissionAgentChats') || text.includes('Lưu bind')) return 'Gắn cố định ID đoạn chat Cursor / Antigravity để agent giữ nguyên mạch suy nghĩ';
+      if (onclick.includes('createMissionCursorChat')) return 'Tạo nhanh một cuộc hội thoại Cursor mới và gắn vào Mission này';
+      if (onclick.includes('openCreateProjectModal') || text.includes('Thêm Project')) return 'Khai báo thêm một thư mục dự án mới vào PAMC';
+      if (onclick.includes('openScanProjectsModal') || text.includes('Scan thư mục')) return 'Quét thư mục trên máy để tự nhận diện dự án, sub-app và rules Cursor';
+      if (onclick.includes('warmProjectMemory') || text.includes('Warm')) return 'Nạp / làm mới trí nhớ nguồn code (Project Memory) để Anti & Cursor dùng chung';
+      if (onclick.includes('openMissionAttachment')) return 'Mở xem nội dung file đã import trong Mission Packet';
+      if (text.startsWith('Bảng')) return 'Hiển thị danh sách Mission và trạng thái tổng quan';
+      if (text.startsWith('Cổng chờ')) return 'Xem các task đang chờ con người duyệt hoặc trả lời làm rõ';
+      if (text.startsWith('Chi phí')) return 'Theo dõi ước lượng token và chi phí chạy AI theo từng Mission';
+      if (text.startsWith('Đội hình')) return 'Xem phân công vai trò và trạng thái hoạt động của các Agent';
+      if (/^Quay lại/i.test(text)) return 'Quay về danh sách trước đó';
+      if (el.id === 'theme-toggle') return 'Chuyển đổi giao diện Sáng (Giấy) / Tối (Dark Mode)';
+      if (onclick.includes('shutdownServer')) return 'Tắt an toàn PAMC Server và đóng SQLite database';
+      if (onclick.includes('showLoginModal')) return 'Xem thông tin phiên hoặc đổi tài khoản / API token';
+      return '';
+    }
+
+    function initPaperTooltips() {
+      let tipEl = document.getElementById('pamc-tooltip');
+      if (!tipEl) {
+        tipEl = document.createElement('div');
+        tipEl.id = 'pamc-tooltip';
+        document.body.appendChild(tipEl);
+      }
+      let activeTarget = null;
+      let showTimer = null;
+
+      function positionTip(target) {
+        const rect = target.getBoundingClientRect();
+        const tipRect = tipEl.getBoundingClientRect();
+        const margin = 8;
+        let x = rect.left + (rect.width - tipRect.width) / 2;
+        x = Math.max(margin, Math.min(x, window.innerWidth - tipRect.width - margin));
+        let y = rect.bottom + 8;
+        if (y + tipRect.height > window.innerHeight - margin) {
+          y = Math.max(margin, rect.top - tipRect.height - 8);
+        }
+        tipEl.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+      }
+
+      function hideTip() {
+        clearTimeout(showTimer);
+        activeTarget = null;
+        tipEl.style.opacity = '0';
+      }
+
+      document.addEventListener('mouseover', (e) => {
+        const candidate = e.target && e.target.closest
+          ? e.target.closest('button, a.nav-item, [data-tip], [title], #ws-indicator')
+          : null;
+        if (!candidate) {
+          if (activeTarget) hideTip();
+          return;
+        }
+        if (candidate === activeTarget) return;
+        const msg = describeElementForTooltip(candidate);
+        if (!msg) {
+          hideTip();
+          return;
+        }
+        activeTarget = candidate;
+        clearTimeout(showTimer);
+        showTimer = setTimeout(() => {
+          if (activeTarget !== candidate) return;
+          tipEl.textContent = msg;
+          tipEl.style.opacity = '0';
+          positionTip(candidate);
+          requestAnimationFrame(() => {
+            if (activeTarget === candidate) tipEl.style.opacity = '1';
+          });
+        }, 160);
+      });
+
+      document.addEventListener('mouseout', (e) => {
+        if (!activeTarget) return;
+        const rel = e.relatedTarget;
+        if (!rel || !activeTarget.contains(rel)) {
+          hideTip();
+        }
+      });
+
+      document.addEventListener('mousedown', hideTip, { passive: true });
+      window.addEventListener('scroll', hideTip, { passive: true, capture: true });
+    }
+
     // Init
     window.addEventListener('DOMContentLoaded', () => {
+      initPaperTooltips();
       syncThemeToggleIcon();
       const themeBtn = document.getElementById('theme-toggle');
       if (themeBtn) themeBtn.addEventListener('click', toggleTheme);
 
       initWebSocket();
       refreshData();
+      // Tick “20s trước / 10s trước” trên dải thời gian mà không full re-render
+      setInterval(() => {
+        try { updatePulseBadgesInDom(); } catch (_) {}
+      }, 1000);
       document.querySelectorAll('.nav-item').forEach(el => {
         el.addEventListener('click', (e) => {
           e.preventDefault();

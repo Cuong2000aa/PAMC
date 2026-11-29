@@ -10,3 +10,5 @@ evidence/
 *.db
 *.db-shm
 *.db-wal
+*.zip
+.worktrees/

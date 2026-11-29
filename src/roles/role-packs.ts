@@ -8,7 +8,15 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FunctionalRole, Task } from '../core/types.js';
 
-export type PamcRolePackId = 'ba' | 'dev' | 'qc' | 'techlead';
+export type PamcRolePackId =
+  | 'pm'
+  | 'ba'
+  | 'techlead'
+  | 'dev'
+  | 'mobile-ui'
+  | 'qc'
+  | 'db'
+  | 'docs';
 
 export interface RolePack {
   id: PamcRolePackId;
@@ -19,7 +27,16 @@ export interface RolePack {
   filePath: string;
 }
 
-const PACK_ORDER: PamcRolePackId[] = ['ba', 'dev', 'qc', 'techlead'];
+const PACK_ORDER: PamcRolePackId[] = [
+  'pm',
+  'ba',
+  'techlead',
+  'dev',
+  'mobile-ui',
+  'qc',
+  'db',
+  'docs'
+];
 
 function resolveRolePacksRoot(): string {
   const candidates = [
@@ -74,19 +91,29 @@ export function loadRolePacks(forceReload = false): Map<PamcRolePackId, RolePack
 /**
  * Map PAMC functional roles → department persona pack(s).
  */
-export function resolveRolePackIdsForTask(task: Pick<Task, 'title' | 'requiredRole'>): PamcRolePackId[] {
+export function resolveRolePackIdsForTask(
+  task: Pick<Task, 'title' | 'requiredRole'> & { description?: string; requiredSpecialization?: string }
+): PamcRolePackId[] {
   const title = task.title || '';
+  const text = `${title} ${task.description || ''}`.toLowerCase();
+  const isUiOrMobile =
+    ['MOBILE_DEV', 'FRONTEND_DEV'].includes(task.requiredRole) ||
+    ['FLUTTER', 'REACT', 'NEXTJS'].includes(String(task.requiredSpecialization || '').toUpperCase()) ||
+    /\b(flutter|widget|screen|page|react|next\.?js|ui|css|layout)\b/.test(text);
+
   if (/Solo Anti/i.test(title)) {
-    return ['ba', 'dev', 'qc', 'techlead'];
+    return isUiOrMobile
+      ? ['ba', 'techlead', 'pm', 'dev', 'mobile-ui', 'qc']
+      : ['ba', 'techlead', 'pm', 'dev', 'qc'];
   }
   if (/Phase 1b Database/i.test(title) || task.requiredRole === 'DATABASE_ENG') {
-    return ['dev'];
+    return ['db'];
   }
   if (/Phase 1 Architecture/i.test(title)) {
-    return ['ba', 'techlead'];
+    return ['ba', 'techlead', 'pm'];
   }
-  if (/Phase 2 Implementation/i.test(title)) {
-    return ['dev'];
+  if (/Phase 2[a-z0-9]* Implementation/i.test(title)) {
+    return isUiOrMobile ? ['dev', 'mobile-ui'] : ['dev'];
   }
   if (/Phase 3 Verification/i.test(title) || task.requiredRole === 'QA_ENG') {
     return ['qc'];
@@ -96,27 +123,20 @@ export function resolveRolePackIdsForTask(task: Pick<Task, 'title' | 'requiredRo
   }
 
   const role = task.requiredRole;
-  if (['PRODUCT_ANALYST', 'BUSINESS_ANALYST', 'ARCHITECT', 'PLANNER'].includes(role)) {
-    return ['ba'];
+  if (['PRODUCT_ANALYST', 'BUSINESS_ANALYST'].includes(role)) {
+    return ['ba', 'pm'];
   }
-  if (['QA_ENG', 'SECURITY_REVIEWER'].includes(role)) {
-    return ['qc'];
+  if (['ARCHITECT', 'PLANNER'].includes(role)) {
+    return ['ba', 'techlead', 'pm'];
+  }
+  if (role === 'DOCS_ENG') {
+    return ['docs'];
   }
   if (['TECH_LEAD', 'CODE_REVIEWER'].includes(role)) {
     return ['techlead'];
   }
-  if (
-    [
-      'SOFTWARE_ENGINEER',
-      'FRONTEND_DEV',
-      'BACKEND_DEV',
-      'MOBILE_DEV',
-      'DATABASE_ENG',
-      'DEVOPS_ENG',
-      'DOCS_ENG'
-    ].includes(role)
-  ) {
-    return ['dev'];
+  if (['MOBILE_DEV', 'FRONTEND_DEV'].includes(role)) {
+    return ['dev', 'mobile-ui'];
   }
   return ['dev'];
 }
@@ -128,6 +148,7 @@ export function formatRolePacksForPrompt(packIds: PamcRolePackId[], maxChars = 7
     '---',
     '## PAMC Department Role Pack(s)',
     'Act in the persona(s) below. Stay consistent with Project Memory + Mission Brief.',
+    'MANDATORY GROUNDING RULE (ANTI-HALLUCINATION): Verify file paths, symbols, APIs, DB schemas, and command outputs in actual source/tools before citing or modifying them. NEVER invent endpoints/fields, NEVER extrapolate unprinted test results, and NEVER over-speculate beyond the locked scope — if something is missing or unclear, mark it UNKNOWN / ask explicitly.',
     `Active packs: ${packIds.join(', ')}`
   ];
   let remaining = maxChars;

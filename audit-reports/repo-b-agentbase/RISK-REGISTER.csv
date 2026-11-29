@@ -1,5 +1,0 @@
-Risk ID,Category,Risk Description,Severity,Likelihood,Mitigation Strategy,PAMC Impact
-R-B01,Architecture,Electron desktop architecture prevents running PAMC as a local headless web server.,Critical,High,Rewrite main process into an Express/Fastify/Next.js web server.,Major architectural rework.
-R-B02,Capabilities,Hardcoded exclusive support for Claude Code requires writing all IDE adapters from scratch.,Critical,High,Implement ACP SDK and Cursor MCP connectors independently.,High engineering cost.
-R-B03,Quality,Complete absence of evidence collection and automated quality gates.,High,High,Implement test execution harness and diff verification engine.,Violates PAMC accuracy core requirement.
-R-B04,Git Workflow,Missing git push and PR automation requires writing VCS connectors.,Medium,High,Incorporate Octokit and git CLI wrappers for GitHub/GitLab.,Moderate engineering effort.

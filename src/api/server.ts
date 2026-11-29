@@ -10,6 +10,8 @@ import * as url from 'node:url';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { IDatabase } from '../db/database.js';
 import {
@@ -23,9 +25,15 @@ import {
   MissionRepository,
   UserRepository,
   ChatRepository,
+  ProjectChatRepository,
   MissionDirectiveRepository
 } from '../db/repositories.js';
 import { BrainService } from '../brain/brain-service.js';
+import { RoutingTelemetryRepository } from '../routing/telemetry-repo.js';
+import { PagbrRouter } from '../routing/router.js';
+import { computePromptConfigHash } from '../routing/versioning.js';
+
+const execFileAsync = promisify(execFile);
 import {
   getProjectMemory,
   refreshMemoryFreshness
@@ -49,6 +57,8 @@ import { scanProjectsDirectory, loadProjectConventions } from '../planning/proje
 import { jiraImporter } from '../planning/jira-importer.js';
 import { ideSessionWatcher } from '../planning/ide-session-watcher.js';
 import { eventBus } from '../core/event-bus.js';
+import { listPulses } from '../execution/execution-pulse.js';
+import { ZombieWatchdog } from '../execution/zombie-watchdog.js';
 
 export interface ServerConfig {
   port: number;
@@ -73,8 +83,11 @@ export class PamcServer {
   public missionRepo: MissionRepository;
   public userRepo: UserRepository;
   public chatRepo: ChatRepository;
+  public projectChatRepo: ProjectChatRepository;
   public directiveRepo: MissionDirectiveRepository;
   public brainService: BrainService;
+  public routingTelemetryRepo: RoutingTelemetryRepository;
+  public pagbrRouter: PagbrRouter;
 
   // Services
   public dispatcher: TaskDispatcher;
@@ -88,6 +101,106 @@ export class PamcServer {
   public missionEngine: MissionEngine;
   public missionRunner: MissionRunner;
   public reviewEngine: ReviewEngine;
+  private zombieWatchdog: ZombieWatchdog;
+  private externalPushCheckCache = new Map<string, number>();
+
+  private getMissionScopedFiles(mission: any, tasks: any[]): string[] {
+    const candidateSet = new Set<string>();
+    const addIfFilePath = (p: string) => {
+      const clean = p.trim().replace(/^\.\//, '');
+      if (!clean || clean.endsWith('/')) return;
+      candidateSet.add(clean);
+    };
+    const descMatches =
+      (mission.description || '').match(
+        /\b(?:lib|src|test|integration_test|docs|scripts|android|ios)\/[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+\b/g
+      ) || [];
+    for (const mPath of descMatches) addIfFilePath(mPath);
+
+    // Only include task-level specific paths (skip generic template root manifests like pubspec.yaml unless mentioned in description)
+    for (const t of tasks) {
+      for (const f of t.filesAffected || []) {
+        const clean = String(f || '').trim().replace(/^\.\//, '');
+        if (!clean || clean.endsWith('/')) continue;
+        if (!clean.includes('/') && descMatches.length > 0) continue;
+        candidateSet.add(clean);
+      }
+    }
+    return Array.from(candidateSet);
+  }
+
+  private async detectAndRecordExternalPush(mission: any, forceCheck: boolean = false): Promise<any> {
+    if (!mission || mission.deliveryUrl) return mission;
+    const now = Date.now();
+    const lastCheck = this.externalPushCheckCache.get(mission.id) || 0;
+    if (!forceCheck && now - lastCheck < 10_000) return mission;
+    this.externalPushCheckCache.set(mission.id, now);
+
+    const tasks = this.taskRepo.listByMission(mission.id);
+    const allTasksDone = tasks.length > 0 && tasks.every((t) => t.status === 'DONE' || t.status === 'DELIVERED');
+    if (!allTasksDone && mission.status !== 'COMPLETED') return mission;
+
+    const project = this.projectRepo.findById(mission.projectId);
+    if (!project) return mission;
+    const repoPath =
+      (typeof mission.context?.targetRepoPath === 'string' && mission.context.targetRepoPath.trim()) ||
+      project.repoPath;
+    if (!repoPath || !fs.existsSync(path.join(repoPath, '.git'))) return mission;
+
+    const scopedFiles = this.getMissionScopedFiles(mission, tasks);
+    if (scopedFiles.length === 0) return mission;
+
+    try {
+      const gitStatus = await this.gitManager.getStatus(repoPath);
+      const dirtyFiles = new Set<string>([...gitStatus.modifiedFiles, ...gitStatus.untrackedFiles]);
+      // Only consider pushed if none of the mission's scoped files remain dirty locally
+      const anyScopedDirty = scopedFiles.some((f) => dirtyFiles.has(f));
+      if (anyScopedDirty) return mission;
+
+      const branch = gitStatus.branch || mission.gitBranch || 'main';
+      const remoteRef = `origin/${branch}`;
+      const sinceEpoch = Math.floor((mission.createdAt || now) / 1000) - 3600;
+      const logOut = await this.gitManager
+        .runGit(repoPath, [
+          'log',
+          remoteRef,
+          '-n',
+          '15',
+          `--since=${sinceEpoch}`,
+          '--format=%H|%s',
+          '--',
+          ...scopedFiles
+        ])
+        .catch(() => '');
+
+      const firstLine = logOut.split('\n').find((l) => l.trim().length > 0);
+      if (!firstLine) return mission;
+
+      const [sha, ...msgParts] = firstLine.split('|');
+      const commitMsg = msgParts.join('|').trim();
+      const deliveryUrl = `git://${remoteRef}#${sha.slice(0, 7)}`;
+
+      mission.context = {
+        ...(mission.context || {}),
+        externalPushDetected: {
+          sha,
+          branch,
+          remoteRef,
+          message: commitMsg,
+          detectedAt: now,
+          scopedFiles
+        }
+      };
+      this.missionRepo.update(mission);
+
+      return this.missionEngine.deliverMission({
+        missionId: mission.id,
+        deliveryUrl
+      });
+    } catch {
+      return mission;
+    }
+  }
 
   constructor(private db: IDatabase, private config: ServerConfig = { port: 3000, host: '127.0.0.1' }) {
     // Initialize repositories
@@ -101,8 +214,13 @@ export class PamcServer {
     this.missionRepo = new MissionRepository(db);
     this.userRepo = new UserRepository(db as any);
     this.chatRepo = new ChatRepository(db);
+    this.projectChatRepo = new ProjectChatRepository(db);
     this.directiveRepo = new MissionDirectiveRepository(db);
     this.brainService = new BrainService(this.directiveRepo, this.missionRepo);
+    this.routingTelemetryRepo = new RoutingTelemetryRepository(db);
+    this.pagbrRouter = new PagbrRouter(this.routingTelemetryRepo, {
+      mode: (process.env.PAMC_ROUTING_MODE as any) || 'ACTIVE'
+    });
 
     // Wire user store into session manager
     sessionManager.setUserStore(this.userRepo);
@@ -139,8 +257,10 @@ export class PamcServer {
       this.reviewEngine,
       this.adapterRegistry,
       this.gitManager,
-      this.brainService
+      this.brainService,
+      this.pagbrRouter
     );
+    this.zombieWatchdog = new ZombieWatchdog(this.taskRepo, this.agentRepo, this.lockRepo);
 
     // Create HTTP Server
     this.httpServer = http.createServer((req, res) => {
@@ -338,6 +458,89 @@ export class PamcServer {
         });
       }
 
+      // PAGBR Routing Control & Benchmark Endpoints (authenticated)
+      if (pathname === '/api/routing/mode' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'system:read')) return;
+        return this.sendJson(req, res, 200, {
+          mode: this.pagbrRouter.getMode(),
+          policy: this.pagbrRouter.getPolicy(),
+          activeConfigVersion: this.routingTelemetryRepo.getActiveRouterConfigVersion() || null
+        });
+      }
+
+      if (pathname === '/api/routing/mode' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'system:admin')) return;
+        const body = await this.parseJsonBody(req);
+        const mode = String(body.mode || '').toUpperCase();
+        if (!['BASELINE', 'SHADOW', 'CANARY', 'ACTIVE'].includes(mode)) {
+          return this.sendJson(req, res, 400, { error: 'Invalid mode; expected BASELINE | SHADOW | CANARY | ACTIVE' });
+        }
+        const canaryRate = typeof body.canaryRate === 'number' ? body.canaryRate : undefined;
+        this.pagbrRouter.setMode(mode as any, canaryRate, 'api');
+        return this.sendJson(req, res, 200, {
+          mode: this.pagbrRouter.getMode(),
+          policy: this.pagbrRouter.getPolicy(),
+          activeConfigVersion: this.routingTelemetryRepo.getActiveRouterConfigVersion() || null
+        });
+      }
+
+      if (pathname === '/api/routing/stats' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'system:read')) return;
+        const agentId = parsedUrl.query.agentId ? String(parsedUrl.query.agentId) : undefined;
+        return this.sendJson(req, res, 200, {
+          stats: this.routingTelemetryRepo.listCapabilityStats(agentId)
+        });
+      }
+
+      if (pathname === '/api/routing/decisions' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'system:read')) return;
+        const limit = Math.min(200, Math.max(1, Number(parsedUrl.query.limit || 50)));
+        return this.sendJson(req, res, 200, {
+          decisions: this.routingTelemetryRepo.listRecentDecisions(limit)
+        });
+      }
+
+      if (pathname === '/api/routing/benchmark' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'system:read')) return;
+        const windowDays = Math.min(90, Math.max(1, Number(parsedUrl.query.windowDays || 14)));
+        return this.sendJson(req, res, 200, this.routingTelemetryRepo.getBenchmarkSummary(windowDays));
+      }
+
+      if (pathname === '/api/routing/simulate' && method === 'POST') {
+        if (!this.checkPermission(req, res, 'system:read')) return;
+        const body = await this.parseJsonBody(req);
+        const simTask: any = {
+          id: `sim-${Date.now()}`,
+          projectId: String(body.projectId || 'sim'),
+          title: String(body.title || 'Simulated Task'),
+          description: String(body.description || ''),
+          status: 'READY',
+          priority: String(body.priority || 'MEDIUM'),
+          riskLevel: String(body.riskLevel || 'MEDIUM'),
+          requiredRole: String(body.requiredRole || 'SOFTWARE_ENGINEER'),
+          requiredSpecialization: String(body.requiredSpecialization || 'TYPESCRIPT'),
+          dependencies: [],
+          acceptanceCriteria: [],
+          filesAffected: Array.isArray(body.filesAffected) ? body.filesAffected : [],
+          executionLogs: [],
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        };
+        const agents = this.agentRepo.list();
+        const evalRes = this.pagbrRouter.evaluateSingle({
+          task: simTask,
+          agents,
+          recordTelemetry: false
+        });
+        return this.sendJson(req, res, 200, {
+          profile: evalRes.profile,
+          selectedAgentId: evalRes.result.selected?.id || null,
+          propensity: evalRes.result.propensity,
+          ranked: evalRes.result.ranked,
+          hardGateFiltered: evalRes.result.hardGateFiltered
+        });
+      }
+
       // POST /api/auth/login
       if (pathname === '/api/auth/login' && method === 'POST') {
         const body = await this.parseJsonBody(req);
@@ -347,6 +550,27 @@ export class PamcServer {
         const session = sessionManager.authenticate(body.username, body.password);
         if (!session) {
           return this.sendJson(req, res, 401, { error: 'Invalid username or password' });
+        }
+        return this.sendJson(req, res, 200, {
+          success: true,
+          token: session.token,
+          role: session.role,
+          userId: session.userId,
+          expiresAt: session.expiresAt
+        });
+      }
+
+      // POST /api/auth/local-session (opt-in local loopback UI convenience; never enabled in tests/remote)
+      if (pathname === '/api/auth/local-session' && method === 'POST') {
+        const remote = req.socket.remoteAddress || '';
+        const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+        const isLocalHost = this.config.host === '127.0.0.1' || this.config.host === 'localhost';
+        if (process.env.PAMC_LOCAL_AUTO_LOGIN !== '1' || !isLoopback || !isLocalHost) {
+          return this.sendJson(req, res, 403, { error: 'Local auto-login is disabled' });
+        }
+        const session = sessionManager.authenticate('admin', process.env.PAMC_ADMIN_PASSWORD || 'admin');
+        if (!session) {
+          return this.sendJson(req, res, 401, { error: 'Auto-login failed; please sign in manually' });
         }
         return this.sendJson(req, res, 200, {
           success: true,
@@ -550,6 +774,348 @@ export class PamcServer {
         return this.sendJson(req, res, 200, { projectId: p.id, memory });
       }
 
+      // Project-level IDE Chat (Anti / Cursor direct command & mission dispatch)
+      if (pathname.startsWith('/api/projects/') && pathname.endsWith('/chat') && method === 'GET') {
+        if (!this.checkPermission(req, res, 'mission:read')) return;
+        const projectId = pathname.replace('/api/projects/', '').replace('/chat', '');
+        const p = this.projectRepo.findById(projectId);
+        if (!p) return this.sendJson(req, res, 404, { error: 'Project not found' });
+        return this.sendJson(req, res, 200, this.projectChatRepo.listByProject(projectId, 100));
+      }
+      if (pathname.startsWith('/api/projects/') && pathname.endsWith('/chat') && method === 'DELETE') {
+        if (!this.checkPermission(req, res, 'mission:run')) return;
+        const projectId = pathname.replace('/api/projects/', '').replace('/chat', '');
+        this.projectChatRepo.clearByProject(projectId);
+        return this.sendJson(req, res, 200, { success: true });
+      }
+      if (pathname.startsWith('/api/projects/') && pathname.endsWith('/chat/dispatch-mission') && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:create')) return;
+        const projectId = pathname.replace('/api/projects/', '').replace('/chat/dispatch-mission', '');
+        const p = this.projectRepo.findById(projectId);
+        if (!p) return this.sendJson(req, res, 404, { error: 'Project not found' });
+        const body = await this.parseJsonBody(req);
+        const title = String(body.title || 'Task từ Chat IDE').trim().slice(0, 120);
+        const description = String(body.description || title).trim();
+        const autoRun = Boolean(body.autoRun);
+        const targetWorkspace =
+          typeof body.subProjectPath === 'string' && body.subProjectPath.trim() && fs.existsSync(body.subProjectPath.trim())
+            ? body.subProjectPath.trim()
+            : p.repoPath;
+        const mem = getProjectMemory(p);
+        const wsKey = path.resolve(targetWorkspace);
+        const antiId = mem.antigravityConversationsByPath?.[wsKey] || mem.antigravityConversationId || undefined;
+        const created = await this.missionEngine.createMission({
+          projectId: p.id,
+          title,
+          description,
+          priority: body.priority || 'HIGH',
+          riskLevel: body.riskLevel || 'MEDIUM',
+          context: {
+            ...(targetWorkspace !== p.repoPath ? { targetRepoPath: targetWorkspace } : {}),
+            ...(antiId ? { antigravityConversationId: antiId } : {}),
+            ...(mem.cursorChatId ? { cursorChatId: mem.cursorChatId } : {}),
+            ...(mem.cursorChatName ? { cursorChatName: mem.cursorChatName } : {})
+          }
+        });
+        if (autoRun) {
+          this.missionRunner.executeMission(created.mission.id, { autoDeliver: false }).catch(() => {});
+        }
+        const sysMsg = this.projectChatRepo.addMessage({
+          projectId: p.id,
+          sender: 'SYSTEM',
+          agentId: null,
+          content: `Đã tạo Mission "${created.mission.title}" (${created.tasks.length} tasks)${autoRun ? ' và đang kích chạy tự động.' : '.'}`,
+          metadata: {
+            missionId: created.mission.id,
+            missionTitle: created.mission.title,
+            taskCount: created.tasks.length,
+            autoRun
+          }
+        });
+        eventBus.publish('project.chat' as any, { projectId: p.id, agentMessage: sysMsg });
+        return this.sendJson(req, res, 201, { mission: created.mission, tasks: created.tasks, systemMessage: sysMsg });
+      }
+      if (pathname.startsWith('/api/projects/') && pathname.endsWith('/chat') && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:run')) return;
+        const projectId = pathname.replace('/api/projects/', '').replace('/chat', '');
+        const project = this.projectRepo.findById(projectId);
+        if (!project) return this.sendJson(req, res, 404, { error: 'Project not found' });
+
+        const body = await this.parseJsonBody(req);
+        const text = String(body.message || '').trim();
+        const incomingFiles = Array.isArray(body.files) ? body.files : [];
+        if (!text && incomingFiles.length === 0) {
+          return this.sendJson(req, res, 400, { error: 'message or files is required' });
+        }
+
+        const requestedAgentId = String(body.agentId || 'agent-antigravity');
+        const agent = this.agentRepo.findById(requestedAgentId) || this.agentRepo.list()[0];
+        const targetWorkspace =
+          typeof body.subProjectPath === 'string' && body.subProjectPath.trim() && fs.existsSync(body.subProjectPath.trim())
+            ? body.subProjectPath.trim()
+            : project.repoPath;
+
+        const { resolveMissionPacketDir, saveMissionAttachments } = await import('../missions/mission-packet.js');
+        const chatPacket = resolveMissionPacketDir(
+          { id: `proj-${project.id}`, title: 'project-chat', context: { packetDir: 'docs/missions/project-chat' } },
+          project.repoPath,
+          targetWorkspace
+        );
+        let savedFiles: string[] = [];
+        if (incomingFiles.length > 0) {
+          const saved = saveMissionAttachments({
+            absoluteDir: chatPacket.absoluteDir,
+            files: incomingFiles,
+            noteText: text
+          });
+          savedFiles = saved.savedFiles;
+        }
+
+        const userMsg = this.projectChatRepo.addMessage({
+          projectId: project.id,
+          sender: 'USER',
+          agentId: agent?.id || null,
+          content: [text, savedFiles.length ? `[Đính kèm: ${savedFiles.map((f) => `docs/missions/project-chat/${f}`).join(', ')}]` : '']
+            .filter(Boolean)
+            .join('\n'),
+          filesChanged: savedFiles.map((f) => `docs/missions/project-chat/${f}`)
+        });
+
+        let agentMessage: any;
+        let createdMission: any = null;
+        try {
+          const adapter = agent ? this.adapterRegistry.getByProvider(agent.provider) : undefined;
+          if (!adapter) {
+            throw new Error(`Adapter for agent "${requestedAgentId}" is not registered.`);
+          }
+
+          const { formatProjectMemoryForPrompt } = await import('../memory/project-memory.js');
+          const { formatGraphifyMissionSlice } = await import('../memory/graphify-reader.js');
+          const { resolveWorkspaceConversation } = await import('../adapters/antigravity-projects.js');
+          const { isCursorChatId } = await import('../adapters/cursor-chat-bind.js');
+
+          const mem = refreshMemoryFreshness(getProjectMemory(project), targetWorkspace);
+          const wsKey = path.resolve(targetWorkspace);
+          const rootKey = path.resolve(project.repoPath);
+          const candidateAntiId =
+            (typeof mem.antigravityConversationsByPath?.[wsKey] === 'string' && mem.antigravityConversationsByPath[wsKey].trim()
+              ? mem.antigravityConversationsByPath[wsKey].trim()
+              : '') ||
+            (wsKey === rootKey && typeof mem.antigravityConversationId === 'string' && mem.antigravityConversationId.trim()
+              ? mem.antigravityConversationId.trim()
+              : '');
+          const antiResolved =
+            agent.provider === 'antigravity'
+              ? resolveWorkspaceConversation(targetWorkspace, candidateAntiId || undefined)
+              : { conversationId: null };
+          const chatCursorId =
+            typeof mem.cursorChatId === 'string' && isCursorChatId(mem.cursorChatId) ? mem.cursorChatId.trim() : '';
+
+          const history = this.projectChatRepo.listByProject(project.id, 18);
+          const recentTurns = history.slice(0, -1).slice(-14);
+          let budget = 12_000;
+          const formattedTurns: string[] = [];
+          for (let i = recentTurns.length - 1; i >= 0; i--) {
+            const h = recentTurns[i];
+            const speaker =
+              h.sender === 'USER'
+                ? 'USER'
+                : h.sender === 'SYSTEM'
+                  ? 'PAMC'
+                  : h.agentId === 'agent-cursor'
+                    ? 'Cursor'
+                    : 'Antigravity';
+            const maxTurnChars = i >= recentTurns.length - 4 ? 2400 : 600;
+            const bodyText = h.content.length > maxTurnChars ? `${h.content.slice(0, maxTurnChars)}…` : h.content;
+            const line = `[${speaker}]: ${bodyText}`;
+            if (budget - line.length < 0 && formattedTurns.length > 0) break;
+            budget -= line.length;
+            formattedTurns.unshift(line);
+          }
+          const historyContext = formattedTurns.join('\n\n');
+          const conventions = loadProjectConventions(targetWorkspace);
+          const graphifySlice = formatGraphifyMissionSlice(targetWorkspace, text);
+          const selfName = agent.provider === 'cursor' ? 'Cursor' : 'Antigravity';
+          const peerName = agent.provider === 'cursor' ? 'Antigravity' : 'Cursor';
+
+          const pamcCommandGuide = [
+            '## PAMC Cross-Agent Bridge & Command Protocol',
+            `Bạn là **${selfName}**, đang làm việc chung với **${peerName}** trên cùng 1 Project Chat do PAMC điều phối.`,
+            `- Các dòng \`[${peerName}]:\` bên dưới là phân tích/kết quả từ agent đồng đội vừa chạy trước đó — hãy kế thừa trực tiếp ngữ cảnh, file path và quyết định đó (chỉ sửa lại nếu kiểm chứng trong code thấy sai lệch).`,
+            '- Nếu User yêu cầu TẠO TASK / TẠO MISSION trên PAMC (hoặc bảo tạo và chạy luôn), hãy trả lời ngắn gọn rồi thêm ĐÚNG 1 block JSON ở cuối:',
+            '```pamc-action',
+            '{"action":"create_mission","title":"<tiêu đề ngắn>","description":"<mô tả kỹ thuật rõ ràng>","priority":"HIGH","riskLevel":"MEDIUM","autoRun":true}',
+            '```',
+            'Chỉ đặt "autoRun": true nếu User bảo chạy/làm luôn; nếu chỉ bảo tạo/lập kế hoạch thì đặt "autoRun": false.'
+          ].join('\n');
+
+          const prompt = [
+            `Project: ${project.name}`,
+            `Workspace: ${targetWorkspace}`,
+            pamcCommandGuide,
+            formatProjectMemoryForPrompt(mem),
+            graphifySlice,
+            savedFiles.length ? `Attached files in docs/missions/project-chat/: ${savedFiles.join(', ')}` : '',
+            historyContext ? `Recent Chat:\n${historyContext}` : '',
+            `User Message:\n${text || 'Đọc các file vừa đính kèm.'}`,
+            conventions.promptBlock
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+
+          const activeAgentCfg = this.routingTelemetryRepo.getActiveAgentConfigVersion(agent.id);
+          const session = await adapter.createSession(agent.id, targetWorkspace);
+          const handle = await adapter.sendTask(session.sessionId, {
+            taskId: `pchat-${project.id}-${Date.now()}`,
+            title: `Chat: ${project.name}`,
+            prompt,
+            workspacePath: targetWorkspace,
+            context: {
+              antigravityConversationId: antiResolved.conversationId || undefined,
+              cursorChatId: chatCursorId || undefined,
+              cursorChatName: mem.cursorChatName || undefined,
+              model: activeAgentCfg?.modelId || undefined,
+              reasoningEffort: activeAgentCfg?.metadata?.effort || undefined
+            }
+          });
+
+          let responseText = '';
+          for await (const ev of adapter.streamEvents(handle.executionId)) {
+            if (ev.content) responseText += ev.content;
+          }
+          const result = await adapter.getResult(handle.executionId);
+          if (!responseText.trim()) {
+            responseText = result.output || (result.success ? 'Completed.' : 'Agent execution failed.');
+          }
+
+          // Persist updated thread IDs back to Project Memory
+          if (result.output) {
+            const antiMatch = result.output.match(/PAMC_ANTI_CONVERSATION_ID=([^\s\r\n]+)/i);
+            const cursorMatch = result.output.match(/PAMC_CURSOR_CHAT_ID=([0-9a-f-]{36})/i);
+            const nextMem = { ...getProjectMemory(project) };
+            let memChanged = false;
+            if (antiMatch?.[1]) {
+              if (wsKey === rootKey && nextMem.antigravityConversationId !== antiMatch[1]) {
+                nextMem.antigravityConversationId = antiMatch[1];
+                memChanged = true;
+              }
+              const byPath = { ...(nextMem.antigravityConversationsByPath || {}) };
+              if (byPath[wsKey] !== antiMatch[1]) {
+                byPath[wsKey] = antiMatch[1];
+                nextMem.antigravityConversationsByPath = byPath;
+                memChanged = true;
+              }
+            }
+            if (cursorMatch?.[1] && nextMem.cursorChatId !== cursorMatch[1]) {
+              nextMem.cursorChatId = cursorMatch[1];
+              memChanged = true;
+            }
+            if (memChanged) {
+              nextMem.updatedAt = Date.now();
+              nextMem.updatedBy = 'system';
+              this.projectRepo.updateProjectMemory(project.id, nextMem);
+            }
+          }
+
+          // Parse optional ```pamc-action { ... } ``` block to create/run Mission automatically
+          let actionMeta: Record<string, unknown> = {};
+          const actionMatch = responseText.match(/```pamc-action\s*([\s\S]*?)```/i);
+          if (actionMatch?.[1]) {
+            try {
+              const act = JSON.parse(actionMatch[1].trim());
+              if (act && (act.action === 'create_mission' || act.action === 'create_and_run_mission' || act.action === 'create_task')) {
+                const liveMem = getProjectMemory(this.projectRepo.findById(project.id) || project);
+                const boundAnti = liveMem.antigravityConversationsByPath?.[wsKey] || liveMem.antigravityConversationId || undefined;
+                const autoRun = act.action === 'create_and_run_mission' || Boolean(act.autoRun);
+                const created = await this.missionEngine.createMission({
+                  projectId: project.id,
+                  title: String(act.title || text.slice(0, 80) || 'Mission from Chat').trim(),
+                  description: String(act.description || text).trim(),
+                  priority: act.priority || 'HIGH',
+                  riskLevel: act.riskLevel || 'MEDIUM',
+                  context: {
+                    ...(targetWorkspace !== project.repoPath ? { targetRepoPath: targetWorkspace } : {}),
+                    ...(boundAnti ? { antigravityConversationId: boundAnti } : {}),
+                    ...(liveMem.cursorChatId ? { cursorChatId: liveMem.cursorChatId } : {}),
+                    ...(liveMem.cursorChatName ? { cursorChatName: liveMem.cursorChatName } : {})
+                  }
+                });
+                createdMission = created.mission;
+                if (autoRun) {
+                  this.missionRunner.executeMission(created.mission.id, { autoDeliver: false }).catch(() => {});
+                }
+                actionMeta = {
+                  missionId: created.mission.id,
+                  missionTitle: created.mission.title,
+                  taskCount: created.tasks.length,
+                  autoRun
+                };
+              }
+            } catch {}
+          }
+
+          const cleanReply = responseText
+            .replace(/\n?PAMC_ANTI_CONVERSATION_ID=[^\s\r\n]+/gi, '')
+            .replace(/\n?PAMC_CURSOR_CHAT_ID=[^\s\r\n]+/gi, '')
+            .trim();
+
+          let quotaAlert: any = null;
+          if (!result.success) {
+            const { detectQuotaExhaustion } = await import('../adapters/quota-guard.js');
+            const quota = detectQuotaExhaustion(agent.provider, cleanReply || responseText);
+            if (quota.isQuotaError) {
+              quotaAlert = { provider: agent.provider, summary: quota.summary, detail: quota.detail };
+              eventBus.publish('agent.quota_exhausted' as any, {
+                projectId: project.id,
+                agentId: agent.id,
+                provider: agent.provider,
+                summary: quota.summary,
+                detail: quota.detail,
+                timestamp: Date.now()
+              });
+            }
+          }
+
+          agentMessage = this.projectChatRepo.addMessage({
+            projectId: project.id,
+            sender: result.success ? 'AGENT' : 'SYSTEM',
+            agentId: agent.id,
+            content: secretManager.redact(quotaAlert ? `${quotaAlert.summary}\n\n${cleanReply || responseText}` : (cleanReply || responseText)),
+            filesChanged: result.filesChanged || [],
+            metadata: { ...actionMeta, ...(quotaAlert ? { quotaExhausted: true, provider: agent.provider } : {}) }
+          });
+
+          eventBus.publish('project.chat' as any, { projectId: project.id, agentMessage, createdMission, quotaAlert });
+          return this.sendJson(req, res, 200, { userMessage: userMsg, agentMessage, createdMission, quotaAlert });
+        } catch (err: any) {
+          const { detectQuotaExhaustion } = await import('../adapters/quota-guard.js');
+          const quota = detectQuotaExhaustion(agent?.provider || 'agent', err?.message || String(err));
+          const quotaAlert = quota.isQuotaError
+            ? { provider: agent?.provider, summary: quota.summary, detail: quota.detail }
+            : null;
+          if (quotaAlert) {
+            eventBus.publish('agent.quota_exhausted' as any, {
+              projectId: project.id,
+              agentId: agent?.id,
+              provider: agent?.provider,
+              summary: quota.summary,
+              detail: quota.detail,
+              timestamp: Date.now()
+            });
+          }
+          agentMessage = this.projectChatRepo.addMessage({
+            projectId: project.id,
+            sender: 'SYSTEM',
+            agentId: agent?.id || null,
+            content: quotaAlert ? `${quotaAlert.summary}\n\n${err.message}` : `Agent không thể thực thi: ${err.message}`,
+            filesChanged: [],
+            metadata: quotaAlert ? { quotaExhausted: true, provider: agent?.provider } : {}
+          });
+          eventBus.publish('project.chat' as any, { projectId: project.id, agentMessage, createdMission, quotaAlert });
+          return this.sendJson(req, res, 200, { userMessage: userMsg, agentMessage, createdMission, quotaAlert });
+        }
+      }
+
       if (pathname.startsWith('/api/projects/') && method === 'GET') {
         if (!this.checkPermission(req, res, 'project:read')) return;
         const id = pathname.replace('/api/projects/', '');
@@ -584,6 +1150,14 @@ export class PamcServer {
         const result = await this.missionRunner.executeMission(missionId, body);
         return this.sendJson(req, res, 200, result);
       }
+      // One-click: reset FAILED/zombie → READY + start Autonomous (non-blocking)
+      if (pathname.startsWith('/api/missions/') && pathname.endsWith('/rerun') && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:run')) return;
+        const missionId = pathname.replace('/api/missions/', '').replace('/rerun', '');
+        const body = await this.parseJsonBody(req).catch(() => ({}));
+        const result = this.missionRunner.armAndRerunMission(missionId, body);
+        return this.sendJson(req, res, result.status === 'ERROR' ? 404 : 200, result);
+      }
       if (pathname === '/api/missions/rehydrate' && method === 'POST') {
         if (!this.checkPermission(req, res, 'mission:run')) return;
         const result = await this.missionRunner.rehydrate();
@@ -592,25 +1166,274 @@ export class PamcServer {
       if (pathname.startsWith('/api/missions/') && pathname.endsWith('/sync') && method === 'POST') {
         if (!this.checkPermission(req, res, 'mission:read')) return;
         const missionId = pathname.replace('/api/missions/', '').replace('/sync', '');
-        const updated = this.missionEngine.syncMissionStatus(missionId);
+        const synced = this.missionEngine.syncMissionStatus(missionId);
+        const updated = await this.detectAndRecordExternalPush(synced, true);
         return this.sendJson(req, res, 200, updated);
       }
       if (pathname.startsWith('/api/missions/') && pathname.endsWith('/deliver') && method === 'POST') {
         if (!this.checkPermission(req, res, 'mission:deliver')) return;
         const missionId = pathname.replace('/api/missions/', '').replace('/deliver', '');
         const body = await this.parseJsonBody(req);
+        const mission = this.missionRepo.findById(missionId);
+        if (!mission) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+
+        // Local-only confirmation or explicit external deliveryUrl
+        if (typeof body.deliveryUrl === 'string' && body.deliveryUrl.trim()) {
+          const updated = this.missionEngine.deliverMission({
+            missionId,
+            deliveryUrl: body.deliveryUrl.trim(),
+            prNumber: body.prNumber
+          });
+          return this.sendJson(req, res, 200, updated);
+        }
+
+        // Task-scoped Git delivery: ONLY stage & push files belonging to THIS mission (never full workspace)
+        const project = this.projectRepo.findById(mission.projectId);
+        if (!project) return this.sendJson(req, res, 404, { error: 'Project not found' });
+        const repoPath =
+          (typeof mission.context?.targetRepoPath === 'string' && mission.context.targetRepoPath.trim()) ||
+          project.repoPath;
+
+        const tasks = this.taskRepo.listByMission(missionId);
+        const scopedCandidates = this.getMissionScopedFiles(mission, tasks);
+
+        const gitStatus = await this.gitManager.getStatus(repoPath);
+        const dirtyFiles = new Set<string>([...gitStatus.modifiedFiles, ...gitStatus.untrackedFiles]);
+        const scopedDirtyFiles = scopedCandidates.filter((f) => dirtyFiles.has(f));
+
+        if (scopedDirtyFiles.length === 0 && dirtyFiles.size > 0) {
+          return this.sendJson(req, res, 400, {
+            error: `Không tìm thấy file thay đổi nào thuộc riêng phạm vi mission này để commit/push (working tree đang có ${dirtyFiles.size} file của task khác — từ chối push full code).`
+          });
+        }
+
+        let commitHash: string | null = null;
+        if (scopedDirtyFiles.length > 0) {
+          commitHash = await this.gitManager.createScopedCommit({
+            repoPath,
+            filesToStage: scopedDirtyFiles,
+            message: `feat(mission): ${mission.title.slice(0, 72)}`
+          });
+        }
+
+        const branch = gitStatus.branch || mission.gitBranch || 'main';
+        const safety = await this.gitManager.prePushSafetyCheck(repoPath, branch);
+        if (!safety.passed) {
+          return this.sendJson(req, res, 400, {
+            error: `Pre-push safety check blocked push: ${safety.reasons.join('; ')}`
+          });
+        }
+
+        await this.gitManager.push(repoPath, 'origin', branch);
+
+        let prUrl = `git://origin/${branch}${commitHash ? `#${commitHash.slice(0, 7)}` : ''}`;
+        let prNumber: number | undefined;
+        try {
+          const prRes = await this.gitManager.createPullRequest({
+            repoPath,
+            title: mission.title,
+            body: `Mission ${mission.id}\n\nScoped files:\n${scopedDirtyFiles.map((f) => `- ${f}`).join('\n')}`,
+            head: branch,
+            base: 'main'
+          });
+          if (prRes.success && prRes.prUrl) {
+            prUrl = prRes.prUrl;
+            prNumber = prRes.prNumber;
+          }
+        } catch {
+          // Remote PR CLI optional; push itself succeeded
+        }
+
         const updated = this.missionEngine.deliverMission({
           missionId,
-          deliveryUrl: body.deliveryUrl,
-          prNumber: body.prNumber
+          deliveryUrl: prUrl,
+          prNumber
         });
-        return this.sendJson(req, res, 200, updated);
+        return this.sendJson(req, res, 200, {
+          ...updated,
+          commitHash,
+          scopedFiles: scopedDirtyFiles,
+          pullRequest: prNumber ? { url: prUrl, number: prNumber } : null
+        });
+      }
+      // Bind Cursor / Anti durable chats (resume history across phases)
+      if (pathname.startsWith('/api/missions/') && pathname.endsWith('/agent-chats') && method === 'PATCH') {
+        if (!this.checkPermission(req, res, 'mission:run')) return;
+        const missionId = pathname.replace('/api/missions/', '').replace('/agent-chats', '');
+        const rawMission = this.missionRepo.findById(missionId);
+        if (!rawMission) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const m = await this.detectAndRecordExternalPush(rawMission, false);
+        const body = await this.parseJsonBody(req);
+        const { isCursorChatId } = await import('../adapters/cursor-chat-bind.js');
+        const ctx = { ...(m.context || {}) };
+        if (body.cursorChatId !== undefined) {
+          const id = String(body.cursorChatId || '').trim();
+          if (id && !isCursorChatId(id)) {
+            return this.sendJson(req, res, 400, { error: 'cursorChatId must be a UUID' });
+          }
+          if (id) ctx.cursorChatId = id;
+          else delete ctx.cursorChatId;
+        }
+        if (body.cursorChatName !== undefined) {
+          const name = String(body.cursorChatName || '').trim();
+          if (name) ctx.cursorChatName = name;
+          else delete ctx.cursorChatName;
+        }
+        if (body.antigravityConversationId !== undefined) {
+          const id = String(body.antigravityConversationId || '').trim();
+          if (id) ctx.antigravityConversationId = id;
+          else delete ctx.antigravityConversationId;
+        }
+        m.context = ctx;
+        this.missionRepo.update(m);
+        // Mirror onto project memory as defaults for future missions
+        const project = this.projectRepo.findById(m.projectId);
+        if (project) {
+          const { getProjectMemory } = await import('../memory/project-memory.js');
+          const { saveWorkspaceConversation } = await import('../adapters/antigravity-projects.js');
+          const targetWs =
+            typeof ctx.targetRepoPath === 'string' && ctx.targetRepoPath.trim()
+              ? ctx.targetRepoPath.trim()
+              : project.repoPath;
+          const mem = { ...getProjectMemory(project) };
+          if (typeof ctx.cursorChatId === 'string') mem.cursorChatId = ctx.cursorChatId;
+          if (typeof ctx.cursorChatName === 'string') mem.cursorChatName = ctx.cursorChatName;
+          if (typeof ctx.antigravityConversationId === 'string') {
+            mem.antigravityConversationId = ctx.antigravityConversationId;
+            mem.antigravityConversationsByPath = {
+              ...(mem.antigravityConversationsByPath || {}),
+              [path.resolve(targetWs)]: ctx.antigravityConversationId
+            };
+            saveWorkspaceConversation(targetWs, ctx.antigravityConversationId);
+          }
+          mem.updatedAt = Date.now();
+          mem.updatedBy = 'system';
+          this.projectRepo.updateProjectMemory(project.id, mem);
+        }
+        this.auditRepo.log('admin', 'USER', 'MISSION_AGENT_CHATS_BIND', 'missions', missionId, {
+          cursorChatId: ctx.cursorChatId || null,
+          cursorChatName: ctx.cursorChatName || null,
+          antigravityConversationId: ctx.antigravityConversationId || null
+        });
+        return this.sendJson(req, res, 200, {
+          missionId,
+          cursorChatId: ctx.cursorChatId || null,
+          cursorChatName: ctx.cursorChatName || null,
+          antigravityConversationId: ctx.antigravityConversationId || null
+        });
+      }
+      if (
+        pathname.startsWith('/api/missions/') &&
+        pathname.endsWith('/agent-chats/create-cursor') &&
+        method === 'POST'
+      ) {
+        if (!this.checkPermission(req, res, 'mission:run')) return;
+        const missionId = pathname
+          .replace('/api/missions/', '')
+          .replace('/agent-chats/create-cursor', '');
+        const rawMission = this.missionRepo.findById(missionId);
+        if (!rawMission) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const m = await this.detectAndRecordExternalPush(rawMission, false);
+        const cursorAdapter = this.adapterRegistry.getByProvider('cursor') as any;
+        const binary = cursorAdapter?.getBinaryPath?.();
+        if (!binary) return this.sendJson(req, res, 500, { error: 'Cursor CLI not found' });
+        const { createCursorChatId } = await import('../adapters/cursor-chat-bind.js');
+        const chatId = createCursorChatId(binary);
+        if (!chatId) return this.sendJson(req, res, 500, { error: 'create-chat failed' });
+        const body = await this.parseJsonBody(req).catch(() => ({}));
+        const name = String((body as any)?.cursorChatName || 'PAMC').trim() || 'PAMC';
+        m.context = { ...(m.context || {}), cursorChatId: chatId, cursorChatName: name };
+        this.missionRepo.update(m);
+        const project = this.projectRepo.findById(m.projectId);
+        if (project) {
+          const { getProjectMemory } = await import('../memory/project-memory.js');
+          const mem = { ...getProjectMemory(project) };
+          mem.cursorChatId = chatId;
+          mem.cursorChatName = name;
+          mem.updatedAt = Date.now();
+          mem.updatedBy = 'system';
+          this.projectRepo.updateProjectMemory(project.id, mem);
+        }
+        return this.sendJson(req, res, 200, { missionId, cursorChatId: chatId, cursorChatName: name });
+      }
+
+      if (pathname.startsWith('/api/missions/') && pathname.endsWith('/attachments/file') && method === 'GET') {
+        if (!this.checkPermission(req, res, 'mission:read')) return;
+        const missionId = pathname.replace('/api/missions/', '').replace('/attachments/file', '');
+        const rawMission = this.missionRepo.findById(missionId);
+        if (!rawMission) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const m = await this.detectAndRecordExternalPush(rawMission, false);
+        const project = this.projectRepo.findById(m.projectId);
+        if (!project) return this.sendJson(req, res, 404, { error: 'Project not found' });
+        const name = String(parsedUrl.query.name || '').trim();
+        const subProj = typeof parsedUrl.query.subProjectPath === 'string' ? parsedUrl.query.subProjectPath : undefined;
+        const { resolveMissionPacketDir, readMissionPacketFile } = await import('../missions/mission-packet.js');
+        const { absoluteDir } = resolveMissionPacketDir(m, project.repoPath, subProj);
+        const file = readMissionPacketFile(absoluteDir, name);
+        if (!file) return this.sendJson(req, res, 404, { error: 'Attachment not found' });
+        res.writeHead(200, {
+          'Content-Type': file.mimeType,
+          'Content-Length': String(file.buffer.length),
+          ...this.getCorsHeaders(req)
+        });
+        res.end(file.buffer);
+        return;
+      }
+      if (pathname.startsWith('/api/missions/') && pathname.endsWith('/attachments') && method === 'GET') {
+        if (!this.checkPermission(req, res, 'mission:read')) return;
+        const missionId = pathname.replace('/api/missions/', '').replace('/attachments', '');
+        const rawMission = this.missionRepo.findById(missionId);
+        if (!rawMission) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const m = await this.detectAndRecordExternalPush(rawMission, false);
+        const project = this.projectRepo.findById(m.projectId);
+        if (!project) return this.sendJson(req, res, 404, { error: 'Project not found' });
+        const subProj = typeof parsedUrl.query.subProjectPath === 'string' ? parsedUrl.query.subProjectPath : undefined;
+        const { resolveMissionPacketDir, listMissionPacketFiles } = await import('../missions/mission-packet.js');
+        const { relativeDir, absoluteDir } = resolveMissionPacketDir(m, project.repoPath, subProj);
+        return this.sendJson(req, res, 200, {
+          packetDir: relativeDir,
+          absoluteDir,
+          files: listMissionPacketFiles(absoluteDir, relativeDir)
+        });
+      }
+      if (pathname.startsWith('/api/missions/') && pathname.endsWith('/attachments') && method === 'POST') {
+        if (!this.checkPermission(req, res, 'mission:run')) return;
+        const missionId = pathname.replace('/api/missions/', '').replace('/attachments', '');
+        const rawMission = this.missionRepo.findById(missionId);
+        if (!rawMission) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const m = await this.detectAndRecordExternalPush(rawMission, false);
+        const project = this.projectRepo.findById(m.projectId);
+        if (!project) return this.sendJson(req, res, 404, { error: 'Project not found' });
+        const body = await this.parseJsonBody(req);
+        const subProj =
+          typeof body.subProjectPath === 'string' && body.subProjectPath.trim() && fs.existsSync(body.subProjectPath.trim())
+            ? body.subProjectPath.trim()
+            : undefined;
+        const { resolveMissionPacketDir, saveMissionAttachments, listMissionPacketFiles } = await import(
+          '../missions/mission-packet.js'
+        );
+        const { relativeDir, absoluteDir } = resolveMissionPacketDir(m, project.repoPath, subProj);
+        const files = Array.isArray(body.files) ? body.files : [];
+        const noteText = typeof body.noteText === 'string' ? body.noteText : '';
+        const figmaLinks = Array.isArray(body.figmaLinks) ? body.figmaLinks : [];
+        const saved = saveMissionAttachments({ absoluteDir, files, noteText, figmaLinks });
+        if (m.context?.packetDir !== relativeDir) {
+          m.context = { ...(m.context || {}), packetDir: relativeDir };
+          this.missionRepo.update(m);
+        }
+        return this.sendJson(req, res, 200, {
+          packetDir: relativeDir,
+          absoluteDir,
+          ...saved,
+          files: listMissionPacketFiles(absoluteDir, relativeDir)
+        });
       }
       if (pathname.startsWith('/api/missions/') && pathname.endsWith('/chat') && method === 'GET') {
         if (!this.checkPermission(req, res, 'mission:read')) return;
         const missionId = pathname.replace('/api/missions/', '').replace('/chat', '');
-        const m = this.missionRepo.findById(missionId);
-        if (!m) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const rawMission = this.missionRepo.findById(missionId);
+        if (!rawMission) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const m = await this.detectAndRecordExternalPush(rawMission, false);
         return this.sendJson(req, res, 200, this.chatRepo.listByMission(missionId));
       }
       if (pathname.startsWith('/api/missions/') && pathname.endsWith('/chat') && method === 'DELETE') {
@@ -622,14 +1445,19 @@ export class PamcServer {
       if (pathname.startsWith('/api/missions/') && pathname.endsWith('/chat') && method === 'POST') {
         if (!this.checkPermission(req, res, 'mission:run')) return;
         const missionId = pathname.replace('/api/missions/', '').replace('/chat', '');
-        const m = this.missionRepo.findById(missionId);
-        if (!m) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const rawMission = this.missionRepo.findById(missionId);
+        if (!rawMission) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const m = await this.detectAndRecordExternalPush(rawMission, false);
         const project = this.projectRepo.findById(m.projectId);
         if (!project) return this.sendJson(req, res, 404, { error: 'Project not found' });
 
         const body = await this.parseJsonBody(req);
         const text = String(body.message || '').trim();
-        if (!text) return this.sendJson(req, res, 400, { error: 'message is required' });
+        const incomingFiles = Array.isArray(body.files) ? body.files : [];
+        const importOnly = Boolean(body.importOnly);
+        if (!text && incomingFiles.length === 0) {
+          return this.sendJson(req, res, 400, { error: 'message or files is required' });
+        }
 
         const requestedAgentId = String(body.agentId || 'agent-antigravity');
         const agent = this.agentRepo.findById(requestedAgentId) || this.agentRepo.list()[0];
@@ -637,14 +1465,61 @@ export class PamcServer {
           ? body.subProjectPath.trim()
           : project.repoPath;
 
+        const {
+          resolveMissionPacketDir,
+          saveMissionAttachments,
+          formatPacketPromptBlock,
+          listMissionPacketFiles
+        } = await import('../missions/mission-packet.js');
+        const packet = resolveMissionPacketDir(m, project.repoPath, targetWorkspace);
+        let importedInfo: { savedFiles: string[]; notesUpdated: boolean } | null = null;
+        if (incomingFiles.length > 0 || importOnly) {
+          const figmaLinks = Array.from(new Set(text.match(/https?:\/\/(?:www\.)?figma\.com\/\S+/gi) || []));
+          importedInfo = saveMissionAttachments({
+            absoluteDir: packet.absoluteDir,
+            files: incomingFiles,
+            noteText: text,
+            figmaLinks
+          });
+          if (m.context?.packetDir !== packet.relativeDir) {
+            m.context = { ...(m.context || {}), packetDir: packet.relativeDir };
+            this.missionRepo.update(m);
+          }
+        }
+
+        const userSummary = [
+          text,
+          importedInfo?.savedFiles.length
+            ? `[Đã đính kèm vào ${packet.relativeDir}/: ${importedInfo.savedFiles.join(', ')}]`
+            : ''
+        ].filter(Boolean).join('\n');
+
         const userMessage = this.chatRepo.addMessage({
           missionId,
           taskId: body.taskId || null,
           sender: 'USER',
           agentId: agent?.id || null,
-          content: text,
-          filesChanged: []
+          content: userSummary,
+          filesChanged: (importedInfo?.savedFiles || []).map((f) => `${packet.relativeDir}/${f}`)
         });
+
+        if (importOnly) {
+          const sysMsg = this.chatRepo.addMessage({
+            missionId,
+            taskId: body.taskId || null,
+            sender: 'SYSTEM',
+            agentId: null,
+            content: `Đã lưu vào ${packet.relativeDir}/ (${importedInfo?.savedFiles.length || 0} file${importedInfo?.notesUpdated ? ' + NOTES.md' : ''}). Agent sẽ đọc từ folder này khi chạy.`,
+            filesChanged: (importedInfo?.savedFiles || []).map((f) => `${packet.relativeDir}/${f}`)
+          });
+          eventBus.publish('mission.chat' as any, { missionId, agentMessage: sysMsg });
+          return this.sendJson(req, res, 200, {
+            userMessage,
+            agentMessage: sysMsg,
+            packetDir: packet.relativeDir,
+            files: listMissionPacketFiles(packet.absoluteDir, packet.relativeDir)
+          });
+        }
 
         let agentMessage: any;
         try {
@@ -653,10 +1528,21 @@ export class PamcServer {
             throw new Error(`Adapter for agent "${requestedAgentId}" is not registered.`);
           }
 
-          const history = this.chatRepo.listByMission(missionId, 8);
+          const history = this.chatRepo.listByMission(missionId, 14);
           const historyContext = history
-            .slice(-6, -1)
-            .map((h) => `[${h.sender}]: ${h.content}`)
+            .slice(0, -1)
+            .slice(-10)
+            .map((h) => {
+              const speaker =
+                h.sender === 'USER'
+                  ? 'USER'
+                  : h.sender === 'SYSTEM'
+                    ? 'PAMC'
+                    : h.agentId === 'agent-cursor'
+                      ? 'Cursor'
+                      : 'Antigravity';
+              return `[${speaker}]: ${h.content.slice(0, 1200)}`;
+            })
             .join('\n');
           const conventions = loadProjectConventions(targetWorkspace);
           const isUmbrellaParent = !fs.existsSync(path.join(project.repoPath, '.git'));
@@ -664,15 +1550,51 @@ export class PamcServer {
             targetWorkspace !== project.repoPath && isUmbrellaParent
               ? loadProjectConventions(project.repoPath)
               : { promptBlock: '' };
+          const packetBlock = formatPacketPromptBlock(m, targetWorkspace);
 
           const prompt = [
             `Mission: ${m.title}`,
             `Workspace: ${targetWorkspace}`,
+            packetBlock,
             historyContext ? `Recent Conversation:\n${historyContext}` : '',
-            `User Instruction:\n${text}`,
+            `User Instruction:\n${text || 'Đọc các file vừa import trong Mission Packet.'}`,
             parentConventions.promptBlock,
             conventions.promptBlock
           ].filter(Boolean).join('\n\n');
+
+          const { getProjectMemory } = await import('../memory/project-memory.js');
+          const { resolveWorkspaceConversation } = await import('../adapters/antigravity-projects.js');
+          const { isCursorChatId } = await import('../adapters/cursor-chat-bind.js');
+          const mem = getProjectMemory(project);
+          const wsKey = path.resolve(targetWorkspace);
+          const rootKey = path.resolve(project.repoPath);
+          const candidateAntiId =
+            (typeof m.context?.antigravityConversationId === 'string' &&
+            m.context.antigravityConversationId.trim()
+              ? m.context.antigravityConversationId.trim()
+              : '') ||
+            (typeof mem.antigravityConversationsByPath?.[wsKey] === 'string' &&
+            mem.antigravityConversationsByPath[wsKey].trim()
+              ? mem.antigravityConversationsByPath[wsKey].trim()
+              : '') ||
+            (wsKey === rootKey && typeof mem.antigravityConversationId === 'string' && mem.antigravityConversationId.trim()
+              ? mem.antigravityConversationId.trim()
+              : '');
+          const antiResolved =
+            agent.provider === 'antigravity'
+              ? resolveWorkspaceConversation(targetWorkspace, candidateAntiId || undefined)
+              : { conversationId: null };
+          const chatCursorId =
+            (typeof m.context?.cursorChatId === 'string' && isCursorChatId(m.context.cursorChatId)
+              ? m.context.cursorChatId.trim()
+              : '') ||
+            (typeof mem.cursorChatId === 'string' && isCursorChatId(mem.cursorChatId)
+              ? mem.cursorChatId.trim()
+              : '');
+          const chatCursorName =
+            (typeof m.context?.cursorChatName === 'string' && m.context.cursorChatName) ||
+            mem.cursorChatName ||
+            undefined;
 
           const preSnap = await this.workspaceManager.takeSnapshot(targetWorkspace);
           const session = await adapter.createSession(agent.id, targetWorkspace);
@@ -680,7 +1602,13 @@ export class PamcServer {
             taskId: body.taskId || `chat-${missionId}`,
             title: `Chat: ${m.title}`,
             prompt,
-            workspacePath: targetWorkspace
+            workspacePath: targetWorkspace,
+            context: {
+              missionId,
+              antigravityConversationId: antiResolved.conversationId || undefined,
+              cursorChatId: chatCursorId || undefined,
+              cursorChatName: chatCursorName
+            }
           });
 
           let responseText = '';
@@ -695,9 +1623,43 @@ export class PamcServer {
             }
           }
           const result = await adapter.getResult(handle.executionId);
+          if (result.output) {
+            const antiMatch = result.output.match(/PAMC_ANTI_CONVERSATION_ID=([^\s\r\n]+)/i);
+            const cursorMatch = result.output.match(/PAMC_CURSOR_CHAT_ID=([0-9a-f-]{36})/i);
+            let changed = false;
+            const nextCtx = { ...(m.context || {}) };
+            const nextMem = { ...getProjectMemory(project) };
+            if (antiMatch?.[1] && nextCtx.antigravityConversationId !== antiMatch[1]) {
+              nextCtx.antigravityConversationId = antiMatch[1];
+              if (wsKey === rootKey) {
+                nextMem.antigravityConversationId = antiMatch[1];
+              }
+              nextMem.antigravityConversationsByPath = {
+                ...(nextMem.antigravityConversationsByPath || {}),
+                [wsKey]: antiMatch[1]
+              };
+              changed = true;
+            }
+            if (cursorMatch?.[1] && nextCtx.cursorChatId !== cursorMatch[1]) {
+              nextCtx.cursorChatId = cursorMatch[1];
+              nextMem.cursorChatId = cursorMatch[1];
+              changed = true;
+            }
+            if (changed) {
+              m.context = nextCtx;
+              this.missionRepo.update(m);
+              nextMem.updatedAt = Date.now();
+              nextMem.updatedBy = 'system';
+              this.projectRepo.updateProjectMemory(project.id, nextMem);
+            }
+          }
           if (!responseText.trim()) {
             responseText = result.output || (result.success ? 'Completed.' : 'Agent execution failed.');
           }
+          const cleanMissionReply = responseText
+            .replace(/\n?PAMC_ANTI_CONVERSATION_ID=[^\s\r\n]+/gi, '')
+            .replace(/\n?PAMC_CURSOR_CHAT_ID=[^\s\r\n]+/gi, '')
+            .trim();
           const postSnap = await this.workspaceManager.takeSnapshot(targetWorkspace);
           const delta = this.workspaceManager.computeDelta(preSnap, postSnap);
           const filesChanged = Array.from(new Set([...delta.created, ...delta.modified, ...(result.filesChanged || [])]));
@@ -707,7 +1669,7 @@ export class PamcServer {
             taskId: body.taskId || null,
             sender: result.success ? 'AGENT' : 'SYSTEM',
             agentId: agent.id,
-            content: secretManager.redact(responseText),
+            content: secretManager.redact(cleanMissionReply || responseText),
             filesChanged
           });
         } catch (err: any) {
@@ -728,8 +1690,9 @@ export class PamcServer {
       if (pathname.match(/^\/api\/missions\/[^/]+\/brain$/) && method === 'GET') {
         if (!this.checkPermission(req, res, 'mission:read')) return;
         const missionId = pathname.split('/')[3];
-        const m = this.missionRepo.findById(missionId);
-        if (!m) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const rawMission = this.missionRepo.findById(missionId);
+        if (!rawMission) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const m = await this.detectAndRecordExternalPush(rawMission, false);
         const project = this.projectRepo.findById(m.projectId);
         const memory = project
           ? refreshMemoryFreshness(getProjectMemory(project), project.repoPath)
@@ -745,8 +1708,9 @@ export class PamcServer {
       if (pathname.match(/^\/api\/missions\/[^/]+\/brain\/order$/) && method === 'POST') {
         if (!this.checkPermission(req, res, 'mission:write')) return;
         const missionId = pathname.split('/')[3];
-        const m = this.missionRepo.findById(missionId);
-        if (!m) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const rawMission = this.missionRepo.findById(missionId);
+        if (!rawMission) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const m = await this.detectAndRecordExternalPush(rawMission, false);
         const body = await this.parseJsonBody(req);
         try {
           const directive = this.brainService.recordAntiOrder({
@@ -768,6 +1732,11 @@ export class PamcServer {
         }
       }
 
+      if (pathname === '/api/execution/pulses' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'mission:read')) return;
+        return this.sendJson(req, res, 200, { pulses: listPulses() });
+      }
+
       if (pathname.startsWith('/api/missions/') && method === 'GET') {
         if (!this.checkPermission(req, res, 'mission:read')) return;
         const missionId = pathname.replace('/api/missions/', '');
@@ -775,17 +1744,64 @@ export class PamcServer {
         if (missionId.includes('/')) {
           return this.sendJson(req, res, 404, { error: `API endpoint not found: GET ${pathname}` });
         }
-        const m = this.missionRepo.findById(missionId);
-        if (!m) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const rawMission = this.missionRepo.findById(missionId);
+        if (!rawMission) return this.sendJson(req, res, 404, { error: 'Mission not found' });
+        const m = await this.detectAndRecordExternalPush(rawMission, false);
         const tasks = this.taskRepo.listByMission(missionId);
         const project = this.projectRepo.findById(m.projectId);
         const memory = project
           ? refreshMemoryFreshness(getProjectMemory(project), project.repoPath)
           : null;
         const brain = this.brainService.getStatus({ mission: m, tasks, memory });
+        const pulses = listPulses(tasks.map((t) => t.id));
+        const allAgents = this.agentRepo.list();
+        const activeCooldowns = this.pagbrRouter.getActiveQuotaCooldownIds();
+        const implTask = tasks.find((t) => /phase 2|implementation/i.test(t.title || ''));
+        const implAuthorId = implTask?.assignedAgentId || null;
+        const projectedAssignments: Record<string, { agentId: string; agentName: string; provider: string; score: number; reason: string }> = {};
+        for (const t of tasks) {
+          if (t.assignedAgentId || t.status === 'DONE' || t.status === 'DELIVERED') continue;
+          const isReviewQa = /phase 3|phase 4|verification|code review|\bqa\b|\breview\b/i.test(t.title || '');
+          const excludeSet = new Set(activeCooldowns);
+          let crossReviewApplied = false;
+          if (isReviewQa && implAuthorId && !excludeSet.has(implAuthorId)) {
+            excludeSet.add(implAuthorId);
+            crossReviewApplied = true;
+          }
+          let ev = this.pagbrRouter.evaluateSingle({
+            task: t,
+            agents: allAgents,
+            gateCtx: { quotaCooldownAgentIds: excludeSet, allowBusy: true },
+            recordTelemetry: false
+          });
+          if (!ev.result.selected && crossReviewApplied) {
+            crossReviewApplied = false;
+            ev = this.pagbrRouter.evaluateSingle({
+              task: t,
+              agents: allAgents,
+              gateCtx: { quotaCooldownAgentIds: activeCooldowns, allowBusy: true },
+              recordTelemetry: false
+            });
+          }
+          if (ev.result.selected) {
+            const topScore = ev.result.ranked.find((r) => r.agentId === ev.result.selected!.id)?.finalUtility ?? 0;
+            const reasonParts = [`Tier ${ev.modelTier}`, `Score ${topScore.toFixed(2)}`];
+            if (crossReviewApplied) reasonParts.push('Cross-review ≠ author');
+            if (activeCooldowns.size > 0) reasonParts.push('né agent hết quota');
+            projectedAssignments[t.id] = {
+              agentId: ev.result.selected.id,
+              agentName: ev.result.selected.name,
+              provider: ev.result.selected.provider,
+              score: Number(topScore.toFixed(3)),
+              reason: reasonParts.join(' · ')
+            };
+          }
+        }
         return this.sendJson(req, res, 200, {
           mission: m,
           tasks,
+          pulses,
+          projectedAssignments,
           brain: { summary: summarizeBrainForUi(brain), active: brain.active, memoryStatus: brain.memoryStatus }
         });
       }
@@ -943,7 +1959,140 @@ export class PamcServer {
       // Agents
       if (pathname === '/api/agents' && method === 'GET') {
         if (!this.checkPermission(req, res, 'agent:read')) return;
-        return this.sendJson(req, res, 200, this.agentRepo.list());
+        const agents = this.agentRepo.list();
+        const perfMap = new Map(
+          this.pagbrRouter.getAgentPerformanceSummary(agents).map((p) => [p.agentId, p])
+        );
+        return this.sendJson(
+          req,
+          res,
+          200,
+          agents.map((a) => ({ ...a, pagbrStats: perfMap.get(a.id) || null }))
+        );
+      }
+      if (pathname === '/api/agents/models' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'agent:read')) return;
+        let cursorModels: Array<{ id: string; label: string }> = [
+          { id: 'auto', label: 'Auto (default)' }
+        ];
+        try {
+          const cursorAdapter = this.adapterRegistry.getByProvider('cursor') as any;
+          const bin = typeof cursorAdapter?.getBinaryPath === 'function' ? cursorAdapter.getBinaryPath() : null;
+          if (bin) {
+            const { stdout } = await execFileAsync(bin, ['agent', '--list-models'], { timeout: 10_000 });
+            const parsed = String(stdout || '')
+              .split('\n')
+              .map((l) => l.trim())
+              .filter((l) => l && !/^available models$/i.test(l) && l.includes(' - '))
+              .map((l) => {
+                const idx = l.indexOf(' - ');
+                return { id: l.slice(0, idx).trim(), label: l.slice(idx + 3).trim() };
+              });
+            if (parsed.length > 0) cursorModels = parsed;
+          }
+        } catch {}
+
+        return this.sendJson(req, res, 200, {
+          cursor: {
+            supportsRuntimeSwitch: true,
+            supportsEffortParam: true,
+            models: cursorModels
+          },
+          antigravity: {
+            supportsRuntimeSwitch: false,
+            note: 'agentapi CLI chỉ nhận --model=<model_id> khi tạo thread mới; chưa có cờ --effort hay API đọc View Usage của IDE gốc.',
+            models: [
+              { id: 'default', label: 'IDE Default (Theo Antigravity IDE)' },
+              { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
+              { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
+              { id: 'claude-sonnet-4.6-thinking', label: 'Claude Sonnet 4.6 (Thinking)' },
+              { id: 'claude-opus-4.6-thinking', label: 'Claude Opus 4.6 (Thinking)' },
+              { id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' },
+              { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Paid Pro)' },
+              { id: 'gemini-4-argon', label: 'Gemini 4 Argon (Paid Pro)' },
+              { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Paid Pro)' },
+              { id: 'flash', label: 'Alias: flash' },
+              { id: 'pro', label: 'Alias: pro' },
+              { id: 'flash_lite', label: 'Alias: flash_lite' }
+            ]
+          }
+        });
+      }
+      if (pathname === '/api/agents/usage' && method === 'GET') {
+        if (!this.checkPermission(req, res, 'agent:read')) return;
+        const agents = this.agentRepo.list();
+        const taskRows = this.db
+          .prepare(
+            `SELECT assigned_agent_id as agent_id,
+                    COUNT(*) as total_tasks,
+                    SUM(CASE WHEN status IN ('DONE','APPROVED','DELIVERED') THEN 1 ELSE 0 END) as done_tasks,
+                    SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END) as failed_tasks,
+                    SUM(COALESCE(tokens_used, 0)) as tokens_used,
+                    SUM(COALESCE(cost_usd, 0)) as cost_usd,
+                    MAX(updated_at) as last_used_at
+             FROM tasks
+             WHERE assigned_agent_id IS NOT NULL
+             GROUP BY assigned_agent_id;`
+          )
+          .all();
+        const outcomeRows = this.db
+          .prepare(
+            `SELECT agent_id,
+                    COUNT(*) as total_outcomes,
+                    SUM(CASE WHEN infra_failure_kind = 'QUOTA_EXHAUSTED' THEN 1 ELSE 0 END) as quota_hits,
+                    AVG(NULLIF(duration_ms, 0)) as avg_duration_ms
+             FROM task_outcomes
+             GROUP BY agent_id;`
+          )
+          .all();
+
+        const taskMap = new Map(taskRows.map((r) => [String(r.agent_id), r]));
+        const outMap = new Map(outcomeRows.map((r) => [String(r.agent_id), r]));
+
+        const usage = agents.map((a) => {
+          const t = taskMap.get(a.id);
+          const o = outMap.get(a.id);
+          const cfg = this.routingTelemetryRepo.getActiveAgentConfigVersion(a.id);
+          return {
+            agentId: a.id,
+            provider: a.provider,
+            activeConfig: cfg || null,
+            totalTasks: Number(t?.total_tasks || 0),
+            doneTasks: Number(t?.done_tasks || 0),
+            failedTasks: Number(t?.failed_tasks || 0),
+            tokensUsed: Number(t?.tokens_used || 0),
+            costUsd: Number(t?.cost_usd || 0),
+            lastUsedAt: t?.last_used_at ? Number(t.last_used_at) : null,
+            quotaHits: Number(o?.quota_hits || 0),
+            avgDurationMs: o?.avg_duration_ms ? Math.round(Number(o.avg_duration_ms)) : null
+          };
+        });
+
+        return this.sendJson(req, res, 200, {
+          usage,
+          quotaNote: 'CLI của Cursor và Antigravity chưa cung cấp API đọc % quota còn lại của tài khoản; đây là thống kê thực tế đã chạy qua PAMC + số lần đụng QuotaGuard.'
+        });
+      }
+      if (pathname.startsWith('/api/agents/') && pathname.endsWith('/model-config') && method === 'POST') {
+        if (!this.checkPermission(req, res, 'agent:register')) return;
+        const agentId = pathname.replace('/api/agents/', '').replace('/model-config', '');
+        const agent = this.agentRepo.findById(agentId);
+        if (!agent) return this.sendJson(req, res, 404, { error: 'Agent not found' });
+        const body = await this.parseJsonBody(req);
+        const modelId = String(body.modelId || 'default').trim();
+        const effort = typeof body.effort === 'string' && body.effort.trim() ? body.effort.trim() : 'default';
+        const fast = Boolean(body.fast);
+        const promptHash = computePromptConfigHash([`agent:${agent.id}`, `model:${modelId}`, `effort:${effort}`]);
+        const saved = this.routingTelemetryRepo.registerAgentConfigVersion({
+          agentId: agent.id,
+          provider: agent.provider,
+          providerVersion: 'local',
+          modelId,
+          adapterVersion: '1.0.0',
+          promptConfigHash: promptHash,
+          metadata: { effort, fast }
+        });
+        return this.sendJson(req, res, 200, { ok: true, config: saved });
       }
       if ((pathname === '/api/agents' || pathname === '/api/agents/register') && method === 'POST') {
         if (!this.checkPermission(req, res, 'agent:register')) return;
@@ -1406,6 +2555,15 @@ export class PamcServer {
 
     // Rehydrate and recover in-flight tasks and expired leases on boot
     await this.missionRunner.rehydrate().catch(() => {});
+    // Drop orphan file locks left by killed agent processes
+    try {
+      this.workspaceManager.purgeStaleLocks();
+    } catch {
+      /* ignore */
+    }
+    // Mark zombie RUNNING tasks (no live process) then keep watching
+    this.zombieWatchdog.tick();
+    this.zombieWatchdog.start(15_000);
 
     return new Promise((resolve) => {
       this.httpServer.listen(this.config.port, this.config.host, () => {
@@ -1415,6 +2573,7 @@ export class PamcServer {
   }
 
   async stop(): Promise<void> {
+    this.zombieWatchdog.stop();
     return new Promise((resolve) => {
       for (const client of this.connectedSockets) {
         client.terminate();

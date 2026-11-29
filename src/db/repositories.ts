@@ -514,14 +514,36 @@ export class WorkspaceLockRepository {
       if (existing) {
         const existingExpires = Number(existing.expires_at);
         const existingHolder = String(existing.agent_id);
+        const existingTaskId = String(existing.task_id || '');
 
         if (existingExpires > now && existingHolder !== agentId) {
-          // Locked by another agent!
-          return {
-            success: false,
-            holderAgentId: existingHolder,
-            expiresAt: existingExpires
-          };
+          // Stale lock after crash: holder IDLE/OFFLINE or lock task not active → steal
+          const holder = this.db
+            .prepare('SELECT status, current_task_id FROM agents WHERE id = ?;')
+            .get(existingHolder) as { status?: string; current_task_id?: string } | undefined;
+          const lockTask = existingTaskId
+            ? (this.db.prepare('SELECT status FROM tasks WHERE id = ?;').get(existingTaskId) as
+                | { status?: string }
+                | undefined)
+            : undefined;
+          const holderUnavailable =
+            !holder ||
+            holder.status === 'OFFLINE' ||
+            holder.status === 'ERROR' ||
+            (holder.current_task_id && holder.current_task_id !== existingTaskId);
+          const taskInactive =
+            !lockTask ||
+            ['DONE', 'FAILED', 'CANCELLED', 'TIMED_OUT', 'PLANNED', 'READY'].includes(
+              String(lockTask.status)
+            );
+          if (!(holderUnavailable || taskInactive)) {
+            return {
+              success: false,
+              holderAgentId: existingHolder,
+              expiresAt: existingExpires
+            };
+          }
+          // fall through → replace stale lock
         }
       }
 
@@ -556,6 +578,44 @@ export class WorkspaceLockRepository {
   releaseAllForTask(taskId: string): number {
     const result = this.db.prepare('DELETE FROM workspace_locks WHERE task_id = ?;').run(taskId);
     return Number(result.changes);
+  }
+
+  /** Drop expired + orphan locks (holder not BUSY on that task). */
+  purgeStaleLocks(): number {
+    const now = Date.now();
+    const expired = Number(
+      this.db.prepare('DELETE FROM workspace_locks WHERE expires_at <= ?;').run(now).changes
+    );
+    const rows = this.db.prepare('SELECT file_path, agent_id, task_id FROM workspace_locks;').all();
+    let orphan = 0;
+    for (const row of rows) {
+      const agentId = String(row.agent_id);
+      const taskId = String(row.task_id || '');
+      const holder = this.db
+        .prepare('SELECT status, current_task_id FROM agents WHERE id = ?;')
+        .get(agentId) as { status?: string; current_task_id?: string } | undefined;
+      const task = taskId
+        ? (this.db.prepare('SELECT status FROM tasks WHERE id = ?;').get(taskId) as
+            | { status?: string }
+            | undefined)
+        : undefined;
+      const staleAgent =
+        !holder ||
+        holder.status !== 'BUSY' ||
+        holder.current_task_id !== taskId;
+      const staleTask =
+        !task ||
+        !['RUNNING', 'ASSIGNED', 'DISPATCHING', 'VERIFYING', 'REVIEWING', 'IN_PROGRESS'].includes(
+          String(task.status)
+        );
+      if (staleAgent || staleTask) {
+        orphan += Number(
+          this.db.prepare('DELETE FROM workspace_locks WHERE file_path = ?;').run(String(row.file_path))
+            .changes
+        );
+      }
+    }
+    return expired + orphan;
   }
 
   getLock(filePath: string): WorkspaceLock | undefined {
@@ -1016,10 +1076,12 @@ export class ChatRepository {
 
   listByMission(missionId: string, limit: number = 100): ChatMessage[] {
     const rows = this.db.prepare(`
-      SELECT * FROM chat_messages
-      WHERE mission_id = ?
-      ORDER BY created_at ASC
-      LIMIT ?;
+      SELECT * FROM (
+        SELECT * FROM chat_messages
+        WHERE mission_id = ?
+        ORDER BY created_at DESC
+        LIMIT ?
+      ) ORDER BY created_at ASC;
     `).all(missionId, limit);
 
     return rows.map((r) => ({
@@ -1036,6 +1098,96 @@ export class ChatRepository {
 
   clearByMission(missionId: string): void {
     this.db.prepare('DELETE FROM chat_messages WHERE mission_id = ?;').run(missionId);
+  }
+}
+
+export interface ProjectChatMessage {
+  id: string;
+  projectId: string;
+  sender: 'USER' | 'AGENT' | 'SYSTEM';
+  agentId: string | null;
+  content: string;
+  filesChanged: string[];
+  metadata: Record<string, unknown>;
+  createdAt: number;
+}
+
+export class ProjectChatRepository {
+  constructor(private db: IDatabase) {}
+
+  addMessage(msg: {
+    projectId: string;
+    sender: 'USER' | 'AGENT' | 'SYSTEM';
+    agentId?: string | null;
+    content: string;
+    filesChanged?: string[];
+    metadata?: Record<string, unknown>;
+  }): ProjectChatMessage {
+    const id = randomUUID();
+    const createdAt = Date.now();
+    const boundedContent = (msg.content || '').slice(0, 32_000);
+    const metadata = msg.metadata || {};
+    this.db.prepare(`
+      INSERT INTO project_chat_messages (id, project_id, sender, agent_id, content, files_changed, metadata, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+    `).run(
+      id,
+      msg.projectId,
+      msg.sender,
+      msg.agentId || null,
+      boundedContent,
+      JSON.stringify(msg.filesChanged || []),
+      JSON.stringify(metadata),
+      createdAt
+    );
+
+    this.db.prepare(`
+      DELETE FROM project_chat_messages
+      WHERE project_id = ?
+        AND id NOT IN (
+          SELECT id FROM project_chat_messages
+          WHERE project_id = ?
+          ORDER BY created_at DESC
+          LIMIT 200
+        );
+    `).run(msg.projectId, msg.projectId);
+
+    return {
+      id,
+      projectId: msg.projectId,
+      sender: msg.sender,
+      agentId: msg.agentId || null,
+      content: boundedContent,
+      filesChanged: msg.filesChanged || [],
+      metadata,
+      createdAt
+    };
+  }
+
+  listByProject(projectId: string, limit: number = 100): ProjectChatMessage[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM (
+        SELECT * FROM project_chat_messages
+        WHERE project_id = ?
+        ORDER BY created_at DESC
+        LIMIT ?
+      ) ORDER BY created_at ASC;
+    `).all(projectId, limit);
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      projectId: String(r.project_id),
+      sender: String(r.sender) as any,
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      content: String(r.content),
+      filesChanged: JSON.parse(String(r.files_changed || '[]')),
+      metadata: JSON.parse(String(r.metadata || '{}')),
+      createdAt: Number(r.created_at)
+    }));
+  }
+
+  clearByProject(projectId: string): void {
+    this.db.prepare('DELETE FROM project_chat_messages WHERE project_id = ?;').run(projectId);
   }
 }
 

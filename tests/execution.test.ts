@@ -44,7 +44,7 @@ describe('PAMC Execution & Workspace Concurrency Suite', () => {
       prompt: 'Check architecture',
       workspacePath: '/tmp/workspace'
     });
-    assert.strictEqual(execution.status, 'RUNNING');
+    assert.strictEqual(execution.status, 'COMPLETED');
 
     const events = [];
     for await (const evt of antigravity.streamEvents(session.sessionId)) {

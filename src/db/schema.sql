@@ -186,6 +186,20 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 
 CREATE INDEX IF NOT EXISTS idx_chat_mission ON chat_messages(mission_id, created_at);
 
+CREATE TABLE IF NOT EXISTS project_chat_messages (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    sender TEXT NOT NULL,                          -- 'USER' | 'AGENT' | 'SYSTEM'
+    agent_id TEXT,
+    content TEXT NOT NULL,
+    files_changed TEXT NOT NULL DEFAULT '[]',
+    metadata TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_chat ON project_chat_messages(project_id, created_at);
+
 -- Anti Brain directives (Chief of Staff orders)
 CREATE TABLE IF NOT EXISTS mission_directives (
     id TEXT PRIMARY KEY,
@@ -206,3 +220,114 @@ CREATE TABLE IF NOT EXISTS mission_directives (
 
 CREATE INDEX IF NOT EXISTS idx_directives_mission ON mission_directives(mission_id, seq DESC);
 CREATE INDEX IF NOT EXISTS idx_directives_status ON mission_directives(mission_id, status);
+
+-- PAGBR Phase 0: Router Config Versioning, Agent Fingerprints, Stats & Telemetry
+CREATE TABLE IF NOT EXISTS router_config_versions (
+    version_id TEXT PRIMARY KEY,
+    router_mode TEXT NOT NULL DEFAULT 'BASELINE',
+    policy_version TEXT NOT NULL,
+    policy_json TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL DEFAULT 'system',
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_rc_active ON router_config_versions(is_active, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_capability_versions (
+    config_fingerprint TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    provider_version TEXT NOT NULL DEFAULT 'unknown',
+    model_id TEXT NOT NULL DEFAULT 'default',
+    adapter_version TEXT NOT NULL DEFAULT '1.0.0',
+    prompt_config_hash TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY(agent_id) REFERENCES agents(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_acv_agent_active ON agent_capability_versions(agent_id, is_active);
+
+CREATE TABLE IF NOT EXISTS agent_capability_stats (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    config_fingerprint TEXT NOT NULL,
+    hierarchy_level TEXT NOT NULL,
+    bucket_key TEXT NOT NULL,
+    alpha REAL NOT NULL DEFAULT 2.0,
+    beta REAL NOT NULL DEFAULT 1.0,
+    sample_count INTEGER NOT NULL DEFAULT 0,
+    ewma_latency_ms REAL NOT NULL DEFAULT 0,
+    ewma_cost_usd REAL NOT NULL DEFAULT 0,
+    infra_fail_count INTEGER NOT NULL DEFAULT 0,
+    policy_violation_count INTEGER NOT NULL DEFAULT 0,
+    last_updated_at INTEGER NOT NULL,
+    UNIQUE(agent_id, config_fingerprint, hierarchy_level, bucket_key),
+    FOREIGN KEY(agent_id) REFERENCES agents(id) ON DELETE CASCADE,
+    FOREIGN KEY(config_fingerprint) REFERENCES agent_capability_versions(config_fingerprint) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_acs_lookup ON agent_capability_stats(config_fingerprint, hierarchy_level, bucket_key);
+
+CREATE TABLE IF NOT EXISTS routing_decisions (
+    id TEXT PRIMARY KEY,
+    mission_id TEXT,
+    task_id TEXT NOT NULL,
+    router_version_id TEXT,
+    routing_mode TEXT NOT NULL DEFAULT 'BASELINE',
+    selection_kind TEXT NOT NULL DEFAULT 'SINGLE',
+    bucket_key TEXT NOT NULL,
+    chosen_agent_ids TEXT NOT NULL DEFAULT '[]',
+    baseline_agent_id TEXT,
+    author_agent_id TEXT,
+    propensity REAL NOT NULL DEFAULT 1.0,
+    parallel_checks_json TEXT NOT NULL DEFAULT '{}',
+    hard_gate_filtered TEXT NOT NULL DEFAULT '[]',
+    candidate_scores TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_rd_task ON routing_decisions(task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_rd_mode ON routing_decisions(routing_mode, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS task_outcomes (
+    id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    task_id TEXT NOT NULL,
+    routing_decision_id TEXT,
+    agent_id TEXT NOT NULL,
+    config_fingerprint TEXT NOT NULL,
+    outcome_state TEXT NOT NULL DEFAULT 'FINALIZED',
+    terminal_status TEXT NOT NULL,
+    human_decision TEXT,
+    quality_score REAL,
+    risk_score REAL,
+    policy_compliant INTEGER NOT NULL DEFAULT 1,
+    infra_failure_kind TEXT NOT NULL DEFAULT 'NONE',
+    reward_applied INTEGER NOT NULL DEFAULT 0,
+    reward_value REAL,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    finalized_at INTEGER,
+    FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY(agent_id) REFERENCES agents(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_to_agent_fp ON task_outcomes(agent_id, config_fingerprint, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_to_state ON task_outcomes(outcome_state, reward_applied);
+
+CREATE TABLE IF NOT EXISTS workflow_checkpoints (
+    checkpoint_id TEXT PRIMARY KEY,
+    mission_id TEXT NOT NULL,
+    superstep_index INTEGER NOT NULL,
+    graph_signature_hash TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY(mission_id) REFERENCES missions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_wc_mission ON workflow_checkpoints(mission_id, superstep_index DESC);

@@ -40,7 +40,8 @@ describe('PAMC Mission Management, Technical Planning & Review Engine Suite', ()
       path.join(tempDir, 'package.json'),
       JSON.stringify({
         name: 'mock-target-app',
-        dependencies: { react: '^18.0.0' },
+        // Node/TS API fixture (no React) — implementation role must be BACKEND_DEV
+        dependencies: { express: '^4.0.0' },
         devDependencies: { typescript: '^5.0.0' },
         scripts: { test: 'node --test', lint: 'tsc --noEmit' }
       })
@@ -74,7 +75,7 @@ describe('PAMC Mission Management, Technical Planning & Review Engine Suite', ()
     assert.equal(profile.hasGit, false);
     assert.ok(profile.languages.includes('NODEJS'));
     assert.ok(profile.languages.includes('TYPESCRIPT'));
-    assert.ok(profile.languages.includes('REACT'));
+    assert.ok(!profile.languages.includes('REACT'));
     assert.equal(profile.testCommand, 'npm test');
     assert.equal(profile.lintCommand, 'npm run lint');
   });
