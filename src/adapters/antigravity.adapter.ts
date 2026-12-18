@@ -35,7 +35,8 @@ import { formatChatLineForWs, type StreamChatKind } from './agent-stream-format.
 
 const execFileAsync = promisify(execFile);
 
-const DEFAULT_ANTI_TIMEOUT_MS = 15 * 60 * 1000;
+/** Faster infra failover (was 15m — ops often hung looking "LIVE"). Override via PAMC_ANTI_TIMEOUT_MS. */
+const DEFAULT_ANTI_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_POLL_INTERVAL_MS = 2500;
 
 export type AntigravityCliRunner = (
@@ -340,11 +341,23 @@ export class AntigravityAdapter implements IIDEAdapter {
     return null;
   }
 
+  private isPidAlive(pid?: number): boolean {
+    if (!pid || !Number.isFinite(pid) || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
-   * Discover live Language Server HTTP port + CSRF from Antigravity daemon hub_*.json
+   * Discover live Language Server HTTP port + CSRF from Antigravity daemon hub_*.json.
+   * Always prefers a live hub_*.json process over an inherited ANTIGRAVITY_LS_ADDRESS
+   * (which becomes stale whenever Antigravity restarts on a new port).
    */
   public discoverLanguageServer(): { address: string; csrfToken: string | null; hubFile?: string } {
-    if (process.env.ANTIGRAVITY_LS_ADDRESS) {
+    if (process.env.PAMC_FORCE_ANTIGRAVITY_LS_ADDRESS === '1' && process.env.ANTIGRAVITY_LS_ADDRESS) {
       return {
         address: process.env.ANTIGRAVITY_LS_ADDRESS,
         csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN || null
@@ -352,32 +365,44 @@ export class AntigravityAdapter implements IIDEAdapter {
     }
     const daemonDir = path.join(os.homedir(), '.gemini', 'antigravity', 'daemon');
     try {
-      if (!fs.existsSync(daemonDir)) {
-        return { address: 'localhost:5387', csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN || null };
-      }
-      const hubs = fs
-        .readdirSync(daemonDir)
-        .filter((f) => /^hub_\d+\.json$/.test(f))
-        .map((f) => path.join(daemonDir, f))
-        .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-      for (const hubFile of hubs) {
-        try {
-          const hub = JSON.parse(fs.readFileSync(hubFile, 'utf8')) as {
-            httpPort?: number;
-            httpsPort?: number;
-            csrfToken?: string;
-            pid?: number;
-          };
-          if (hub.httpPort) {
-            return {
+      if (fs.existsSync(daemonDir)) {
+        const hubs = fs
+          .readdirSync(daemonDir)
+          .filter((f) => /^hub_\d+\.json$/.test(f))
+          .map((f) => path.join(daemonDir, f))
+          .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+        let firstPortMatch: { address: string; csrfToken: string | null; hubFile: string } | null = null;
+        for (const hubFile of hubs) {
+          try {
+            const hub = JSON.parse(fs.readFileSync(hubFile, 'utf8')) as {
+              httpPort?: number;
+              httpsPort?: number;
+              csrfToken?: string;
+              pid?: number;
+            };
+            if (!hub.httpPort) continue;
+            const candidate = {
               address: `127.0.0.1:${hub.httpPort}`,
               csrfToken: hub.csrfToken || process.env.ANTIGRAVITY_CSRF_TOKEN || null,
               hubFile
             };
-          }
-        } catch {}
+            if (this.isPidAlive(hub.pid)) {
+              return candidate;
+            }
+            if (!firstPortMatch) firstPortMatch = candidate;
+          } catch {}
+        }
+        if (firstPortMatch && !process.env.ANTIGRAVITY_LS_ADDRESS) {
+          return firstPortMatch;
+        }
       }
     } catch {}
+    if (process.env.ANTIGRAVITY_LS_ADDRESS) {
+      return {
+        address: process.env.ANTIGRAVITY_LS_ADDRESS,
+        csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN || null
+      };
+    }
     return { address: 'localhost:5387', csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN || null };
   }
 

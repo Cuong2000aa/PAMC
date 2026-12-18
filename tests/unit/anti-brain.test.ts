@@ -18,6 +18,7 @@ import { BrainService } from '../../src/brain/brain-service.js';
 import {
   BRAIN_PROVIDER,
   ensureMissionBrainContext,
+  executorForOrder,
   isMemoryWarmedForBrain,
   isTaskAllowedByDirective,
   loadBrainSkillBody,
@@ -120,6 +121,40 @@ describe('Unit Test: Anti Brain Chief of Staff', () => {
     assert.equal(d.order, 'PLAN');
     assert.equal(d.executor, 'antigravity');
     assert.ok(isMemoryWarmedForBrain(emptyMem('WARMED')));
+  });
+
+  it('routes REVIEW_DELIVER (Push+MR) to Grok Build / cursor executor', () => {
+    assert.equal(executorForOrder('REVIEW_DELIVER'), 'cursor');
+    const mission = {
+      id: 'm1',
+      projectId: 'p1',
+      title: 'Feature X',
+      description: 'do it',
+      status: 'RUNNING',
+      priority: 'HIGH',
+      riskLevel: 'MEDIUM',
+      acceptanceCriteria: [],
+      plannedTaskIds: [],
+      context: {},
+      createdAt: 1,
+      updatedAt: 1
+    } as Mission;
+    const tasks = [
+      {
+        id: 't4',
+        title: '[Phase 4 Delivery] Ship',
+        status: 'READY',
+        requiredRole: 'TECH_LEAD'
+      }
+    ] as Task[];
+    const d = proposeNextDirective({
+      mission,
+      tasks,
+      memory: emptyMem('WARMED'),
+      seq: 4
+    });
+    assert.equal(d.order, 'REVIEW_DELIVER');
+    assert.equal(d.executor, 'cursor');
   });
 
   it('gates tasks by directive and attaches brain context', () => {
@@ -241,5 +276,67 @@ describe('Unit Test: Anti Brain Chief of Staff', () => {
     assert.ok(recent.length >= 2);
     assert.equal(recent.filter((d) => d.status === 'ACTIVE').length, 1);
     assert.ok(recent.some((d) => d.status === 'SUPERSEDED'));
+  });
+
+  it('supersedes stale COMPLETE directive when Phase 3 QA is still READY', () => {
+    const project = projectRepo.create({
+      name: 'Brain stale complete',
+      slug: `brain-stale-${Date.now()}`,
+      description: 't',
+      repoPath: tmpDir,
+      defaultBranch: 'main',
+      qualityPolicy: {
+        requireLintPass: true,
+        requireTypecheckPass: true,
+        requireUnitTestPass: true,
+        requireSecretScanPass: true,
+        requireDiffInspectionPass: true,
+        requireHumanSignoffOnHighRisk: false
+      }
+    });
+    let mission = missionRepo.create({
+      projectId: project.id,
+      title: 'Desktop sync mission',
+      description: 'test',
+      status: 'RUNNING',
+      priority: 'MEDIUM',
+      riskLevel: 'LOW',
+      acceptanceCriteria: [],
+      plannedTaskIds: []
+    });
+    mission = brain.attachBrain(mission);
+    brain.recordAntiOrder({
+      missionId: mission.id,
+      order: 'COMPLETE',
+      rationale: 'Premature COMPLETE while QA pending'
+    });
+
+    const tasks = [
+      {
+        id: 't-impl',
+        missionId: mission.id,
+        title: '[Phase 2 Implementation] Sync cursor desktop',
+        status: 'DONE',
+        requiredRole: 'SOFTWARE_ENGINEER',
+        riskLevel: 'LOW'
+      },
+      {
+        id: 't-qa',
+        missionId: mission.id,
+        title: '[Phase 3 Verification] QC gates',
+        status: 'READY',
+        requiredRole: 'QC',
+        riskLevel: 'LOW'
+      }
+    ] as Task[];
+
+    const next = brain.ensureActiveDirective({
+      mission,
+      tasks,
+      memory: emptyMem('WARMED')
+    });
+    assert.notEqual(next.order, 'COMPLETE', 'stale COMPLETE must not block READY QA');
+    assert.equal(next.order, 'VERIFY');
+    assert.equal(next.targetTaskId, 't-qa');
   });
 });

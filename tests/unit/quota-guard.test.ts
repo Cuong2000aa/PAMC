@@ -1,18 +1,37 @@
 import { describe, it } from 'node:test';
-import * as assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { detectQuotaExhaustion } from '../../src/adapters/quota-guard.js';
 
-describe('Unit Test: Quota Guard', () => {
-  it('detects quota and rate-limit errors for Antigravity and Cursor', () => {
-    const q1 = detectQuotaExhaustion('antigravity', 'rpc error: ResourceExhausted: model quota exceeded (429)');
-    assert.equal(q1.isQuotaError, true);
-    assert.match(q1.summary, /Antigravity đã hết hạn mức/);
+describe('quota-guard', () => {
+  it('classifies hard quota for Antigravity and long cooldown', () => {
+    const q = detectQuotaExhaustion(
+      'antigravity',
+      'Error: you have reached your monthly usage limit / out of quota'
+    );
+    assert.equal(q.isQuotaError, true);
+    assert.equal(q.severity, 'quota_exhausted');
+    assert.ok(q.cooldownMs >= 60 * 60_000);
+    assert.match(q.summary, /Antigravity/);
+    assert.match(q.summary, /failover/i);
+  });
 
-    const q2 = detectQuotaExhaustion('cursor', 'Error: usage limit reached for your plan');
-    assert.equal(q2.isQuotaError, true);
-    assert.match(q2.summary, /Cursor đã hết hạn mức/);
+  it('classifies soft rate-limit shorter cooldown', () => {
+    const q = detectQuotaExhaustion('cursor', 'HTTP 429 Too Many Requests — try again later');
+    assert.equal(q.isQuotaError, true);
+    assert.equal(q.severity, 'rate_limit');
+    assert.ok(q.cooldownMs > 0);
+    assert.ok(q.cooldownMs < 60 * 60_000);
+  });
 
-    const q3 = detectQuotaExhaustion('cursor', 'SyntaxError: unexpected token');
-    assert.equal(q3.isQuotaError, false);
+  it('labels Codex provider', () => {
+    const q = detectQuotaExhaustion('codex', 'quota exceeded for organization');
+    assert.equal(q.severity, 'quota_exhausted');
+    assert.match(q.summary, /Codex/);
+  });
+
+  it('ignores unrelated errors', () => {
+    const q = detectQuotaExhaustion('cursor', 'SyntaxError: unexpected token');
+    assert.equal(q.isQuotaError, false);
+    assert.equal(q.severity, 'none');
   });
 });

@@ -1,0 +1,23 @@
+{
+  "name": "PAMC — Personal AI Mission Control",
+  "short_name": "PAMC",
+  "description": "Personal AI Mission Control",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F3EFE0",
+  "theme_color": "#1C1917",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

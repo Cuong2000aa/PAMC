@@ -11,6 +11,7 @@ import type {
   MissionRepository,
   TaskRepository,
   ProjectRepository,
+  ProjectChatRepository,
   AgentRepository,
   AuditRepository,
   QualityRepository
@@ -26,7 +27,7 @@ import { MissionEngine } from './mission-engine.js';
 import { TaskDispatcher } from '../controlplane/dispatcher.js';
 import { TaskLifecycleManager } from '../controlplane/task-lifecycle.js';
 import { WorkspaceManager, type WorkspaceSnapshot, type WorkspaceDelta } from '../workspace/workspace-manager.js';
-import { QualityVerificationEngine, type VerificationReport } from '../quality/verification-engine.js';
+import { QualityVerificationEngine, type VerificationCommands } from '../quality/verification-engine.js';
 import { ReviewEngine, type ReviewAssessment } from '../review/review-engine.js';
 import { AdapterRegistry } from '../adapters/registry.js';
 import { GitManager } from '../git/git-manager.js';
@@ -40,12 +41,15 @@ import {
   writeMissionBrief
 } from './mission-brief.js';
 import {
+  formatMemoryShareProtocolForPrompt,
   formatProjectMemoryForPrompt,
   getProjectMemory,
   memoryContentHash,
   refreshMemoryFreshness,
+  shareAgentInsightsIntoMemory,
   type ProjectMemory
 } from '../memory/project-memory.js';
+import { parsePamcMemoryBlock } from '../adapters/agent-output.js';
 import { formatGraphifyMissionSlice } from '../memory/graphify-reader.js';
 import {
   isCursorChatId,
@@ -64,25 +68,62 @@ import {
   preferredProviderForDirective
 } from '../brain/anti-brain.js';
 import {
+  collectAndSyncTaskEvidence,
+  getTaskEvidenceDir
+} from '../storage/artifact-store.js';
+import { buildSkillRegistry } from '../skills/skill-registry.js';
+import type { SkillTelemetryRepository } from '../skills/skill-telemetry-repo.js';
+import { extractTaskCapabilityProfile } from '../routing/capability-extractor.js';
+import { computeAgentConfigFingerprint } from '../routing/versioning.js';
+import {
   appendTaskDoneLog,
   formatPacketPromptBlock,
-  resolveMissionPacketDir
+  formatPlanHandoffPromptBlock,
+  resolveMissionPacketDir,
+  writePlanHandoffPack
 } from './mission-packet.js';
+import {
+  formatProjectChatBridgeBlock,
+  isMissionOpenForChatBridge
+} from './project-chat-bridge.js';
+import {
+  clearRequirementsStale,
+  isPlanLikeTask,
+  markScopeBreach,
+  markTimeoutFailover,
+  sanitizeAgentSummary,
+  staleRequirementsBlockReason
+} from './ops-gates.js';
 import { detectQuotaExhaustion } from '../adapters/quota-guard.js';
+import { quoteTaskExecutionCost, serializeUsageTelemetry } from '../billing/rate-card.js';
+import { clearPulse, startPulse, touchPulse } from '../execution/execution-pulse.js';
+import {
+  CURSOR_AGENT_1,
+  CURSOR_AGENT_2,
+  CURSOR_AGENT_LEGACY
+} from '../adapters/cursor-keys.js';
+import {
+  detectDeliveryBlocked,
+  isDeliveryOrReviewPhase
+} from './delivery-honesty.js';
+import { buildPartialDiffPreview } from './mission-progress.js';
+import {
+  assessSpecInventory,
+  formatSpecInventoryPromptBlock,
+  readSpecInventory,
+  writeSpecInventoryStub
+} from './spec-inventory.js';
 import type { PagbrRouter } from '../routing/router.js';
 import { verifyPlanGrounding } from '../review/grounding-verifier.js';
 
 export interface MissionRunOptions {
+  requireCodeChecks?: boolean;
   maxConcurrency?: number;
   autoDeliver?: boolean;
   preferredAgentId?: string;
   requireHumanSignoffOnHighRisk?: boolean;
   workspaceOverride?: string;
-  commands?: {
-    testCommand?: string;
-    lintCommand?: string;
-    buildCommand?: string;
-  };
+  commands?: VerificationCommands;
 }
 
 export interface TaskExecutionSummary {
@@ -128,7 +169,9 @@ export class MissionRunner {
     private adapterRegistry: AdapterRegistry,
     private gitManager: GitManager = new GitManager(),
     private brainService?: BrainService,
-    private pagbrRouter?: PagbrRouter
+    private pagbrRouter?: PagbrRouter,
+    private skillTelemetryRepo?: SkillTelemetryRepository,
+    private projectChatRepo?: ProjectChatRepository
   ) {}
 
   private getActiveQuotaCooldownSet(extraExcludeIds?: Set<string>): Set<string> {
@@ -177,45 +220,82 @@ export class MissionRunner {
     usedPagbr: boolean;
     modelTier?: 'FAST' | 'BALANCED' | 'DEEP';
     recommendedModelId?: string | null;
+    configFingerprint?: string;
   } {
     const baseExcludes = this.getActiveQuotaCooldownSet(extraExcludeIds);
-    const allAgents = this.agentRepo.list();
+    const mission = task.missionId ? this.missionRepo.findById(task.missionId) : null;
+    const execMode = String(mission?.context?.executionMode || 'STANDARD');
+    // Anti luôn ngoài fleet chấm điểm (OFFLINE + exclude). Active: Grok Build brain + Codex hands.
+    baseExcludes.add('agent-antigravity');
+    if (execMode === 'CURSOR_DUO') {
+      baseExcludes.add(CURSOR_AGENT_LEGACY);
+    } else {
+      baseExcludes.add(CURSOR_AGENT_1);
+      baseExcludes.add(CURSOR_AGENT_2);
+    }
+    const allAgents = this.agentRepo.list().filter((a) => !baseExcludes.has(a.id));
 
-    // Non-self-review: prefer a different agent for QA / Review when another eligible agent is available
+    // Non-self-review: always prefer an independent reviewer first; only fall back to author
+    // when all other agents are offline or in quota cooldown (unless PAMC_STRICT_NON_SELF_REVIEW=1).
     const authorAgentId = this.isReviewOrQaTask(task) ? this.getMissionCodeAuthorAgentId(task) : null;
+    const enforceStrictNonSelfReview =
+      this.pagbrRouter?.getPolicy().enforceIndependentReviewer !== false;
+    const activeAvailableCount = allAgents.filter(
+      (a) => a.status !== 'OFFLINE' && a.status !== 'ERROR' && !baseExcludes.has(a.id)
+    ).length;
+    const allowSelfFallback =
+      process.env.PAMC_STRICT_NON_SELF_REVIEW !== '1' &&
+      (!enforceStrictNonSelfReview ||
+        activeAvailableCount <= 1 ||
+        Boolean(extraExcludeIds && extraExcludeIds.size > 0) ||
+        process.env.PAMC_ALLOW_SELF_REVIEW_FALLBACK === '1');
     const excludeSets: Set<string>[] = [];
     if (authorAgentId && !baseExcludes.has(authorAgentId)) {
       const crossReviewSet = new Set(baseExcludes);
       crossReviewSet.add(authorAgentId);
       excludeSets.push(crossReviewSet);
+      if (allowSelfFallback) {
+        excludeSets.push(baseExcludes);
+      }
+    } else {
+      excludeSets.push(baseExcludes);
     }
-    excludeSets.push(baseExcludes);
 
     for (const quotaCooldownAgentIds of excludeSets) {
+      const baselineAgent = this.resolveAgent(task, preferredAgentId, quotaCooldownAgentIds);
+
       if (this.pagbrRouter) {
         const evaluated = this.pagbrRouter.evaluateSingle({
           task,
           agents: allAgents,
-          baselineAgentId: preferredAgentId ?? null,
+          baselineAgentId: baselineAgent?.id ?? null,
           gateCtx: {
             quotaCooldownAgentIds,
             allowBusy: true
           }
         });
         if (evaluated.result.selected) {
+          const selectedRank = evaluated.result.ranked.find(
+            (r) => r.agentId === evaluated.result.selected!.id
+          );
           return {
             agent: evaluated.result.selected,
             decisionId: evaluated.decision?.id ?? null,
             usedPagbr: true,
             modelTier: evaluated.modelTier,
-            recommendedModelId: evaluated.recommendedModelId
+            recommendedModelId: evaluated.recommendedModelId,
+            configFingerprint: selectedRank?.configFingerprint
           };
+        }
+        // In SHADOW/BASELINE mode, if baseline agent is ineligible/null, follow baseline eligibility policy (never silently fall back to PAGBR winner)
+        const rMode = this.pagbrRouter.getMode();
+        if (rMode === 'SHADOW' || rMode === 'BASELINE') {
+          continue;
         }
       }
 
-      const fallback = this.resolveAgent(task, preferredAgentId, quotaCooldownAgentIds);
-      if (fallback) {
-        return { agent: fallback, decisionId: null, usedPagbr: false };
+      if (baselineAgent) {
+        return { agent: baselineAgent, decisionId: null, usedPagbr: false };
       }
     }
 
@@ -271,7 +351,8 @@ export class MissionRunner {
     project: Project,
     workspacePath: string,
     taskId: string,
-    output?: string
+    output?: string,
+    agentId?: string | null
   ): void {
     if (!mission || !output) return;
     const antiMatch = output.match(/PAMC_ANTI_CONVERSATION_ID=([^\s\r\n]+)/i);
@@ -288,15 +369,33 @@ export class MissionRunner {
         message: `Bound Antigravity conversation ${antiMatch[1]} to mission & project (single-thread reuse)`
       });
     }
-    if (cursorMatch?.[1] && nextCtx.cursorChatId !== cursorMatch[1]) {
-      nextCtx.cursorChatId = cursorMatch[1];
-      ctxChanged = true;
-      this.taskRepo.appendLog(taskId, {
-        timestamp: Date.now(),
-        source: 'SYSTEM',
-        level: 'INFO',
-        message: `Bound Cursor chat ${cursorMatch[1]} to mission (--resume)`
-      });
+    if (cursorMatch?.[1]) {
+      const duoSeat = agentId === CURSOR_AGENT_1 || agentId === CURSOR_AGENT_2;
+      if (duoSeat && agentId) {
+        const map = {
+          ...((nextCtx.cursorChatIds as Record<string, string> | undefined) || {})
+        };
+        if (map[agentId] !== cursorMatch[1]) {
+          map[agentId] = cursorMatch[1];
+          nextCtx.cursorChatIds = map;
+          ctxChanged = true;
+          this.taskRepo.appendLog(taskId, {
+            timestamp: Date.now(),
+            source: 'SYSTEM',
+            level: 'INFO',
+            message: `Bound Cursor chat ${cursorMatch[1]} to ${agentId} (duo seat --resume)`
+          });
+        }
+      } else if (nextCtx.cursorChatId !== cursorMatch[1]) {
+        nextCtx.cursorChatId = cursorMatch[1];
+        ctxChanged = true;
+        this.taskRepo.appendLog(taskId, {
+          timestamp: Date.now(),
+          source: 'SYSTEM',
+          level: 'INFO',
+          message: `Bound Cursor chat ${cursorMatch[1]} to mission (--resume)`
+        });
+      }
     }
     if (ctxChanged) {
       mission.context = nextCtx;
@@ -433,6 +532,40 @@ export class MissionRunner {
         const allTasks = this.taskRepo.listByMission(missionId);
         const readyTasks = allTasks.filter((t) => t.status === 'READY');
 
+        // Chat changed requirements after Plan → pause before Code/QA
+        const staleBlocked = readyTasks.find((t) => staleRequirementsBlockReason(currentMission, t));
+        if (staleBlocked) {
+          const reason = staleRequirementsBlockReason(currentMission, staleBlocked)!;
+          this.taskRepo.appendLog(staleBlocked.id, {
+            timestamp: Date.now(),
+            source: 'QUALITY_GATE',
+            level: 'WARN',
+            message: reason,
+            metadata: { type: 'REQUIREMENTS_STALE' }
+          });
+          try {
+            this.lifecycle.transitionTask(staleBlocked.id, 'WAITING_FOR_HUMAN', project, {
+              actorId: 'system',
+              actorType: 'SYSTEM',
+              resolutionSummary: reason
+            });
+          } catch {
+            this.taskRepo.updateStatus(staleBlocked.id, 'WAITING_FOR_HUMAN', reason);
+          }
+          try {
+            this.missionRepo.updateStatus(missionId, 'WAITING_APPROVAL');
+          } catch {
+            /* ignore */
+          }
+          return {
+            missionId,
+            status: 'WAITING_APPROVAL',
+            completedTasks,
+            pausedTaskId: staleBlocked.id,
+            message: reason
+          };
+        }
+
         if (readyTasks.length === 0) {
           // If no tasks are READY, check if any are RUNNING or if all are DONE
           const runningTasks = allTasks.filter((t) => t.status === 'RUNNING');
@@ -558,6 +691,14 @@ export class MissionRunner {
                         preferredAgentId: item.agentId,
                         workspaceOverride: wt.worktreePath
                       });
+                      if (res.status === 'FAILED') {
+                        this.taskRepo.appendLog(item.task.id, {
+                          timestamp: Date.now(), source: 'QUALITY_GATE', level: 'WARN',
+                          message: `Failed worktree retained for inspection until retry: ${wt.worktreePath}`
+                        });
+                        wt = null;
+                        return res;
+                      }
                       const synced = await this.gitManager.syncWorktreeAndCleanup({
                         repoPath: baseRepoPath,
                         worktreePath: wt.worktreePath,
@@ -622,18 +763,36 @@ export class MissionRunner {
           }).active;
           const allowed = readyTasks.find((t) => isTaskAllowedByDirective(t, active));
           if (!allowed) {
-            // Brain order does not match READY set yet — refresh and wait briefly
-            this.brainService.refreshAfterTask({
-              mission: currentMission,
-              tasks: allTasks,
-              memory: refreshMemoryFreshness(getProjectMemory(project), project.repoPath),
-              lastFailedTaskId,
-              requireHumanOnHighRisk: options.requireHumanSignoffOnHighRisk !== false
+            const spins = Number(currentMission.context?.brainGateSpins || 0) + 1;
+            currentMission.context = { ...(currentMission.context || {}), brainGateSpins: spins };
+            this.missionRepo.update(currentMission);
+            // Deadlock: e.g. WARM_MEMORY while only Phase 3/4 READY — break after short wait
+            if (spins <= 15) {
+              this.brainService.refreshAfterTask({
+                mission: currentMission,
+                tasks: allTasks,
+                memory: refreshMemoryFreshness(getProjectMemory(project), project.repoPath),
+                lastFailedTaskId,
+                requireHumanOnHighRisk: options.requireHumanSignoffOnHighRisk !== false
+              });
+              await new Promise((resolve) => setTimeout(resolve, 200));
+              continue;
+            }
+            this.auditRepo.log('system', 'SYSTEM', 'BRAIN_GATE_BYPASS', 'missions', missionId, {
+              spins,
+              directive: active?.order,
+              ready: readyTasks.map((t) => t.id)
             });
-            await new Promise((resolve) => setTimeout(resolve, 200));
-            continue;
+            currentMission.context = { ...(currentMission.context || {}), brainGateSpins: 0 };
+            this.missionRepo.update(currentMission);
+            task = readyTasks[0];
+          } else {
+            if (currentMission.context?.brainGateSpins) {
+              currentMission.context = { ...(currentMission.context || {}), brainGateSpins: 0 };
+              this.missionRepo.update(currentMission);
+            }
+            task = allowed;
           }
-          task = allowed;
         }
 
         const taskResult = await this.executeSingleTask(task, project, runOptions);
@@ -722,6 +881,11 @@ export class MissionRunner {
         message: 'Mission execution loop stopped.'
       };
     } finally {
+      try {
+        this.missionEngine.syncMissionStatus(missionId);
+      } catch {
+        /* ignore sync errors on teardown */
+      }
       this.activeRuns.delete(missionId);
     }
   }
@@ -729,19 +893,49 @@ export class MissionRunner {
   /**
    * One-click retry: reset FAILED / stuck in-flight tasks → READY, then start autonomous run in background.
    */
-  armAndRerunMission(
+  async armAndRerunMission(
     missionId: string,
     options: MissionRunOptions = {}
-  ): {
+  ): Promise<{
     missionId: string;
     status: 'STARTED' | 'ERROR';
     resetTaskIds: string[];
+    partialDiffPreview?: {
+      files: string[];
+      diffExcerpt: string;
+      truncated: boolean;
+    };
     message: string;
-  } {
+  }> {
     const mission = this.missionRepo.findById(missionId);
     if (!mission) {
       return { missionId, status: 'ERROR', resetTaskIds: [], message: `Mission ${missionId} not found` };
     }
+
+  const project = this.projectRepo.findById(mission.projectId);
+  const tasks = this.taskRepo.listByMission(missionId);
+  let partialDiffPreview: {
+    files: string[];
+    diffExcerpt: string;
+    truncated: boolean;
+  } | undefined;
+  if (project) {
+    try {
+      partialDiffPreview = await buildPartialDiffPreview({
+        git: this.gitManager,
+        mission,
+        projectRepoPath: project.repoPath,
+        tasks
+      });
+      this.auditRepo.log('system', 'SYSTEM', 'MISSION_RERUN_DIFF_PREVIEW', 'missions', missionId, {
+        fileCount: partialDiffPreview.files.length,
+        truncated: partialDiffPreview.truncated,
+        excerptChars: partialDiffPreview.diffExcerpt.length
+      });
+    } catch {
+      /* diff preview optional */
+    }
+  }
 
     // Clear stuck loop so /rerun is never blocked by "already running"
     this.activeRuns.delete(missionId);
@@ -761,7 +955,6 @@ export class MissionRunner {
       'BLOCKED',
       'WAITING_FOR_HUMAN'
     ]);
-    const tasks = this.taskRepo.listByMission(missionId);
     const resetTaskIds: string[] = [];
     const now = Date.now();
 
@@ -795,7 +988,10 @@ export class MissionRunner {
     this.missionRepo.updateStatus(missionId, 'RUNNING');
     this.auditRepo.log('system', 'SYSTEM', 'MISSION_RERUN', 'missions', missionId, {
       resetTaskIds,
-      options
+      options,
+      partialDiffPreview: partialDiffPreview
+        ? { files: partialDiffPreview.files, truncated: partialDiffPreview.truncated }
+        : null
     });
 
     setImmediate(() => {
@@ -810,6 +1006,7 @@ export class MissionRunner {
       missionId,
       status: 'STARTED',
       resetTaskIds,
+      partialDiffPreview,
       message:
         resetTaskIds.length > 0
           ? `Đã reset ${resetTaskIds.length} bước → READY và đang chạy Autonomous.`
@@ -820,7 +1017,7 @@ export class MissionRunner {
   /**
    * Execute a single task end-to-end within the mission workflow
    */
-  private async executeSingleTask(
+  async executeSingleTask(
     task: Task,
     project: Project,
     options: MissionRunOptions
@@ -844,9 +1041,50 @@ export class MissionRunner {
       let preSnapshot: WorkspaceSnapshot | null = null;
       let filesModified: string[] = [];
       let briefPromptLen = 0;
+      let skillExecutionId: string | null = null;
+      let selectedModelId: string | null = null;
       const attemptStart = Date.now();
 
       try {
+        // 0. Stale requirements gate — chat đổi yêu cầu sau Plan ⇒ chặn Code/QA
+        const staleReason = staleRequirementsBlockReason(mission, task);
+        if (staleReason) {
+          this.taskRepo.appendLog(task.id, {
+            timestamp: Date.now(),
+            source: 'QUALITY_GATE',
+            level: 'WARN',
+            message: staleReason,
+            metadata: { type: 'REQUIREMENTS_STALE' }
+          });
+          try {
+            this.lifecycle.transitionTask(task.id, 'WAITING_FOR_HUMAN', project, {
+              actorId: 'system',
+              actorType: 'SYSTEM',
+              resolutionSummary: staleReason
+            });
+          } catch {
+            this.taskRepo.updateStatus(task.id, 'WAITING_FOR_HUMAN', staleReason);
+          }
+          if (mission) {
+            try {
+              this.missionRepo.updateStatus(mission.id, 'WAITING_APPROVAL');
+            } catch {
+              /* ignore */
+            }
+          }
+          return {
+            taskId: task.id,
+            taskTitle: task.title,
+            agentId: task.assignedAgentId || 'SYSTEM',
+            status: 'WAITING_FOR_HUMAN',
+            durationMs: Date.now() - startTime,
+            filesModified,
+            qualityPassed: false,
+            reviewVerdict: 'WAITING_FOR_HUMAN',
+            error: staleReason
+          };
+        }
+
         // 1. Select eligible agent (PagbrRouter first, fallback to resolveAgent)
         const picked = this.selectAgentForTask(
           task,
@@ -855,6 +1093,7 @@ export class MissionRunner {
         );
         agent = picked.agent;
         routingDecisionId = picked.decisionId;
+        selectedModelId = picked.recommendedModelId || null;
         if (agent && picked.usedPagbr) {
           const tAny = task as any;
           tAny.context = {
@@ -901,13 +1140,22 @@ export class MissionRunner {
           throw new Error(`Failed to dispatch task ${task.id}: ${dispatchResult.error}`);
         }
 
-      // 5. Transition to RUNNING
+      // 5. Transition to RUNNING — reset startedAt per attempt (failover-safe for zombie age)
       this.lifecycle.transitionTask(task.id, 'RUNNING', project, {
         actorId: agent.id,
         actorType: 'AGENT',
         leaseToken: dispatchResult.leaseToken
       });
-      this.taskRepo.update(task.id, { startedAt: startTime });
+      this.taskRepo.update(task.id, { startedAt: attemptStart });
+
+      // Pulse during prompt prep so watchdog does not kill Cursor→Codex failover
+      // before adapter.sendTask() starts its own pulse.
+      startPulse({
+        taskId: task.id,
+        executionId: `prep:${task.id}:${attempt}`,
+        provider: agent.provider,
+        detail: `PAMC đang chuẩn bị prompt (${agent.provider})…`
+      });
 
       // 6. Execute task on agent adapter — Mission Brief continuity (no full rule reload)
       const adapter = this.adapterRegistry.getByProvider(agent.provider);
@@ -916,6 +1164,7 @@ export class MissionRunner {
       }
 
       // 4. Snapshot: skip full SHA walk for Cursor/Anti (Mobile_ACFC OOM) — adapter dùng git baseline
+      const baseRevision = await this.gitManager.verificationHead(repoPath);
       const skipHeavySnapshot =
         agent.provider === 'cursor' || agent.provider === 'antigravity';
       preSnapshot = skipHeavySnapshot
@@ -1007,10 +1256,20 @@ export class MissionRunner {
           tasks: this.taskRepo.listByMission(mission.id)
         });
       }
+      const missionTasks = mission ? this.taskRepo.listByMission(mission.id) : [];
+      const upstreamHandoff = buildUpstreamHandoffBlock(missionTasks, task);
+      const taskEvidenceDir = getTaskEvidenceDir(path.join(process.cwd(), 'evidence'), {
+        projectId: project.id,
+        taskId: task.id
+      });
       const repoRulesHeader =
-        `[MANDATORY SOURCE REPO RULES]\n` +
-        `All agents MUST strictly obey ALL project rules from .cursor/rules, CLAUDE.md, GEMINI.md, and Project Memory below. ` +
-        `Never modify files outside your assigned scope.\n`;
+        `[MANDATORY SOURCE REPO RULES & ANTI-DRIFT GUARD]\n` +
+        `1. Strictly obey ALL project rules from .cursor/rules, CLAUDE.md, GEMINI.md, and Project Memory below.\n` +
+        `2. STRICT SCOPE: Never modify files outside your assigned scope (filesAllowed).\n` +
+        `3. MINIMAL DIFF: Fix or implement ONLY what this task requires. Do NOT refactor unrelated functions, rename existing symbols, or alter unrelated UI/logic.\n` +
+        `4. REGRESSION CHECK: If you modify a function signature, model field, or API contract, grep/check its callers before finishing so fixing 1 issue does not break 3 others.\n` +
+        `5. SCOPED EVIDENCE DIR: Save any QC screenshots or temporary evidence artifacts ONLY inside "${taskEvidenceDir}" (never overwrite shared root files).\n` +
+        `\n${formatMemoryShareProtocolForPrompt()}\n`;
       briefBlock = `${repoRulesHeader}\n${briefBlock}`;
       briefPromptLen = briefBlock.length + rolePackBlock.length + brainBlock.length;
 
@@ -1026,14 +1285,26 @@ export class MissionRunner {
       const memoryForBind = refreshMemoryFreshness(getProjectMemory(liveProject), repoPath);
       const wsKey = path.resolve(repoPath);
       const projRootKey = path.resolve(liveProject.repoPath);
+      const chatIdsMap =
+        mission?.context?.cursorChatIds && typeof mission.context.cursorChatIds === 'object'
+          ? (mission.context.cursorChatIds as Record<string, string>)
+          : {};
+      const perAgentChat =
+        typeof chatIdsMap[agent.id] === 'string' && isCursorChatId(chatIdsMap[agent.id])
+          ? String(chatIdsMap[agent.id]).trim()
+          : '';
+      // Duo: each Cursor seat keeps its own chat; legacy shares mission.cursorChatId
       const cursorChatId =
-        (typeof mission?.context?.cursorChatId === 'string' &&
-        isCursorChatId(mission.context.cursorChatId)
-          ? String(mission.context.cursorChatId).trim()
-          : '') ||
-        (typeof memoryForBind.cursorChatId === 'string' && isCursorChatId(memoryForBind.cursorChatId)
-          ? String(memoryForBind.cursorChatId).trim()
-          : '');
+        perAgentChat ||
+        (agent.id === CURSOR_AGENT_1 || agent.id === CURSOR_AGENT_2
+          ? ''
+          : (typeof mission?.context?.cursorChatId === 'string' &&
+            isCursorChatId(mission.context.cursorChatId)
+              ? String(mission.context.cursorChatId).trim()
+              : '') ||
+            (typeof memoryForBind.cursorChatId === 'string' && isCursorChatId(memoryForBind.cursorChatId)
+              ? String(memoryForBind.cursorChatId).trim()
+              : ''));
       const cursorChatName =
         (typeof mission?.context?.cursorChatName === 'string' && mission.context.cursorChatName) ||
         memoryForBind.cursorChatName ||
@@ -1058,31 +1329,134 @@ export class MissionRunner {
           : { conversationId: candidateAntiId || null, source: 'none' as const, inProjectFolder: false };
       const antigravityConversationId = resolvedAnti.conversationId || undefined;
 
-      // Fallback: IDE Agents history digest when CLI chat is unbound / cold
+      // IDE Cursor + Codex extension context → always inject (CLI chat ≠ IDE chat)
       let transcriptBlock = '';
-      if (agent.provider === 'cursor' && !cursorChatId) {
-        const digest = loadIdeTranscriptDigest(repoPath);
-        if (digest) {
-          transcriptBlock = `\n\n${digest}\n`;
+      try {
+        const { syncIdeContextIntoMemory, formatIdeContextForPrompt } = await import(
+          '../memory/ide-context-sync.js'
+        );
+        const lastSync = Number(memory.ideContextSyncedAt || 0);
+        const stale = !lastSync || Date.now() - lastSync > 10 * 60_000;
+        const memForIde = stale
+          ? syncIdeContextIntoMemory(liveProject, (id, m) => {
+              this.projectRepo.updateProjectMemory(id, m);
+            }).memory
+          : memory;
+        const ideBlock = formatIdeContextForPrompt(memForIde, 4500);
+        if (ideBlock) {
+          transcriptBlock = `\n\n${ideBlock}\n`;
           this.taskRepo.appendLog(task.id, {
             timestamp: Date.now(),
             source: 'SYSTEM',
             level: 'INFO',
-            message: 'Injected IDE transcript digest (no cursorChatId bound yet)'
+            message: 'Injected IDE Cursor/Codex extension context sync'
           });
+        } else if (agent.provider === 'cursor' && !cursorChatId) {
+          const digest = loadIdeTranscriptDigest(repoPath);
+          if (digest) {
+            transcriptBlock = `\n\n${digest}\n`;
+            this.taskRepo.appendLog(task.id, {
+              timestamp: Date.now(),
+              source: 'SYSTEM',
+              level: 'INFO',
+              message: 'Injected IDE transcript digest (no cursorChatId bound yet)'
+            });
+          }
+        }
+      } catch {
+        if (agent.provider === 'cursor' && !cursorChatId) {
+          const digest = loadIdeTranscriptDigest(repoPath);
+          if (digest) transcriptBlock = `\n\n${digest}\n`;
         }
       }
 
       const packetBlock = formatPacketPromptBlock(mission, repoPath);
+      let projectChatBridgeBlock = '';
+      if (
+        mission &&
+        isMissionOpenForChatBridge(mission.status) &&
+        this.projectChatRepo &&
+        liveProject
+      ) {
+        try {
+          const pMsgs = this.projectChatRepo.listByProject(liveProject.id, 24);
+          projectChatBridgeBlock = formatProjectChatBridgeBlock({
+            messages: pMsgs,
+            projectRepoPath: typeof mission.context?.targetRepoPath === 'string' ? mission.context.targetRepoPath : liveProject.repoPath,
+            missionId: mission.id
+          });
+          if (projectChatBridgeBlock) {
+            this.taskRepo.appendLog(task.id, {
+              timestamp: Date.now(),
+              source: 'SYSTEM',
+              level: 'INFO',
+              message: 'Injected Project Chat bridge (open mission ← chat chính + attachments)'
+            });
+          }
+        } catch {
+          /* non-fatal */
+        }
+      }
+      const isPlanPhaseTask =
+        /phase 1\b|architecture|\bplan\b/i.test(task.title || '') || task.requiredRole === 'ARCHITECT';
+      const planHandoffBlock = formatPlanHandoffPromptBlock(mission, repoPath, {
+        skip: isPlanPhaseTask
+      });
+      const specInventoryBlock = isPlanPhaseTask ? `\n\n${formatSpecInventoryPromptBlock()}\n` : '';
       const graphifySlice = formatGraphifyMissionSlice(
         repoPath,
         `${mission?.title || ''} ${mission?.description || ''} ${task.title}`
       );
 
+      touchPulse(task.id, {
+        detail: `Dispatch ${agent.provider}${selectedModelId ? ` / ${selectedModelId}` : ''}…`
+      });
+
+      skillExecutionId = null;
+      if (this.skillTelemetryRepo) {
+        try {
+          const registry = buildSkillRegistry();
+          const loadedEntries = rolePackIds
+            .map((id) => registry.get(id))
+            .filter((e): e is NonNullable<typeof e> => Boolean(e));
+          const capProfile = extractTaskCapabilityProfile(task);
+          const resolvedModelId =
+            picked.recommendedModelId ||
+            (picked.modelTier ? `tier:${picked.modelTier.toLowerCase()}` : 'default');
+          skillExecutionId = this.skillTelemetryRepo.recordSkillExecutionStart({
+            taskId: task.id,
+            missionId: mission?.id ?? task.missionId ?? null,
+            attemptNo: attempt,
+            agentId: agent.id,
+            provider: agent.provider,
+            modelId: resolvedModelId,
+            configFingerprint:
+              picked.configFingerprint ||
+              computeAgentConfigFingerprint({
+                agentId: agent.id,
+                provider: agent.provider,
+                providerVersion: 'local',
+                modelId: resolvedModelId,
+                adapterVersion: '1.1.0',
+                promptConfigHash: 'none'
+              }),
+            taskContext: {
+              requiredRole: task.requiredRole,
+              requiredSpecialization: task.requiredSpecialization,
+              riskLevel: task.riskLevel,
+              taskKind: capProfile.taskKind,
+              bucketKeyL3: capProfile.bucketKeyL3
+            },
+            skills: loadedEntries,
+            selectionRationale: `role-pack-rule(${task.requiredRole}/${task.requiredSpecialization})`
+          }).id;
+        } catch {}
+      }
+
       const handle = await adapter.sendTask(session.sessionId, {
         taskId: task.id,
         title: task.title,
-        prompt: `${brainBlock}${packetBlock}${graphifySlice}${task.description}\n${rolePackBlock}\n${briefBlock}${transcriptBlock}`,
+        prompt: `${brainBlock}${packetBlock}${projectChatBridgeBlock}${planHandoffBlock}${specInventoryBlock}${graphifySlice}${upstreamHandoff}${task.description}\n${rolePackBlock}\n${briefBlock}${transcriptBlock}`,
         workspacePath: repoPath,
         filesAllowed:
           brief.filesAllowlist.length > 0
@@ -1092,14 +1466,16 @@ export class MissionRunner {
           missionId: mission?.id,
           antigravityConversationId,
           cursorChatId: cursorChatId || undefined,
-          cursorChatName: cursorChatName || undefined
+          cursorChatName: cursorChatName || undefined,
+          cursorAgentId: agent.id,
+          agentId: agent.id
         }
       });
 
       // Adapters must await to terminal; RUNNING after return is a protocol error
       if (handle.status === 'FAILED') {
         const result = await adapter.getResult(handle.executionId);
-        this.persistChatBindsFromOutput(mission ?? null, liveProject, repoPath, task.id, result.output);
+        this.persistChatBindsFromOutput(mission ?? null, liveProject, repoPath, task.id, result.output, agent.id);
         const detail = result.output || 'Agent execution handle reported task failure';
         this.taskRepo.appendLog(task.id, {
           timestamp: Date.now(),
@@ -1112,7 +1488,7 @@ export class MissionRunner {
       }
       if (handle.status === 'CANCELLED') {
         const result = await adapter.getResult(handle.executionId);
-        this.persistChatBindsFromOutput(mission ?? null, liveProject, repoPath, task.id, result.output);
+        this.persistChatBindsFromOutput(mission ?? null, liveProject, repoPath, task.id, result.output, agent.id);
         throw new Error('Agent execution was cancelled');
       }
       if (handle.status === 'RUNNING') {
@@ -1127,11 +1503,11 @@ export class MissionRunner {
             break;
           }
           if (/CANCELLED/i.test(result.output || '')) {
-            this.persistChatBindsFromOutput(mission ?? null, liveProject, repoPath, task.id, result.output);
+            this.persistChatBindsFromOutput(mission ?? null, liveProject, repoPath, task.id, result.output, agent.id);
             throw new Error('Agent execution was cancelled');
           }
           if (/failed|error/i.test(result.output || '') && !/RUNNING/i.test(result.output || '')) {
-            this.persistChatBindsFromOutput(mission ?? null, liveProject, repoPath, task.id, result.output);
+            this.persistChatBindsFromOutput(mission ?? null, liveProject, repoPath, task.id, result.output, agent.id);
             throw new Error(result.output || 'Agent execution failed while RUNNING');
           }
         }
@@ -1146,7 +1522,7 @@ export class MissionRunner {
       const agentResult = await adapter.getResult(handle.executionId);
 
       // Persist Antigravity / Cursor conversation ids on mission (+ project default)
-      this.persistChatBindsFromOutput(mission ?? null, liveProject, repoPath, task.id, agentResult.output);
+      this.persistChatBindsFromOutput(mission ?? null, liveProject, repoPath, task.id, agentResult.output, agent.id);
 
       // 7. Capture post-execution workspace snapshot and compute delta
       const postSnapshot =
@@ -1175,6 +1551,15 @@ export class MissionRunner {
           return !task.filesAffected.some((allowed) => file === allowed || file.startsWith(allowed));
         });
         if (unauthorizedFiles.length > 0) {
+          if (mission) {
+            try {
+              const live = this.missionRepo.findById(mission.id) || mission;
+              markScopeBreach(live, task.id, unauthorizedFiles);
+              this.missionRepo.update(live);
+            } catch {
+              /* non-fatal */
+            }
+          }
           throw new Error(
             `Strict scope violation: Agent modified files outside authorized scope: ${unauthorizedFiles.join(', ')}`
           );
@@ -1190,13 +1575,56 @@ export class MissionRunner {
       const verificationReport = await this.qualityEngine.verifyTask({
         task,
         project,
-        commitSha: 'HEAD',
+        commitSha: baseRevision ?? 'uncommitted',
+        workspace: repoPath,
+        baseRevision,
         commands: options.commands,
-        modifiedFiles: filesModified
+        modifiedFiles: filesModified,
+        requireCodeChecks: options.requireCodeChecks
       });
 
       if (verificationReport.overallStatus !== 'PASS') {
         throw new Error(`Quality verification failed: ${verificationReport.reasons.join('; ')}`);
+      }
+
+      // 9.5 Sync task-scoped + legacy flat evidence (screenshots/logs) to Cloudflare R2 / S3
+      try {
+        const synced = await collectAndSyncTaskEvidence({
+          evidenceRoot: path.join(process.cwd(), 'evidence'),
+          repoPath,
+          projectId: project.id,
+          projectName: project.name,
+          missionId: mission?.id ?? task.missionId,
+          taskId: task.id,
+          extraFiles: verificationReport.checks
+            .map((c) => c.evidencePath)
+            .filter((p): p is string => Boolean(p))
+        });
+        if (synced.artifacts.length > 0) {
+          this.taskRepo.appendLog(task.id, {
+            timestamp: Date.now(),
+            source: 'QUALITY_GATE',
+            level: 'INFO',
+            message: `Synced ${synced.artifacts.length} task evidence artifact(s) (${synced.artifacts[0].provider === 's3' ? 'Cloudflare R2/S3' : 'local scoped'})`,
+            metadata: {
+              type: 'ARTIFACT_EVIDENCE',
+              artifacts: synced.artifacts.map((a) => ({
+                key: a.key,
+                url: a.url,
+                provider: a.provider,
+                localDeleted: a.localDeleted,
+                bytes: a.bytes
+              }))
+            }
+          });
+        }
+      } catch (artifactErr: any) {
+        this.taskRepo.appendLog(task.id, {
+          timestamp: Date.now(),
+          source: 'SYSTEM',
+          level: 'WARN',
+          message: `Evidence sync skipped: ${artifactErr?.message || String(artifactErr)}`
+        });
       }
 
       // 10. Transition to REVIEWING & Evaluate Independent Review (Section 10)
@@ -1209,8 +1637,7 @@ export class MissionRunner {
         task,
         project,
         verificationReport,
-        modifiedFiles: filesModified,
-        diffContent: ''
+        modifiedFiles: filesModified
       });
 
       this.taskRepo.appendLog(task.id, {
@@ -1222,16 +1649,40 @@ export class MissionRunner {
           type: 'AUTO_REVIEW',
           verdict: reviewAssessment.verdict,
           reasons: reviewAssessment.reasons,
+          snapshot: verificationReport.snapshot,
           filesModified
         }
       });
 
-      // Estimate token/cost telemetry if adapter did not supply explicit billing
+      // Token/cost: prefer measured usage from agent output; else heuristic (marked ESTIMATED)
       const promptChars = (task.description || '').length + briefPromptLen;
-      const estimatedTokens = Math.max(250, Math.round(promptChars / 3.5) + 450);
-      const estimatedCostUsd = Number(((estimatedTokens / 1_000_000) * 3.0).toFixed(5));
+      const costQuote = quoteTaskExecutionCost({
+        provider: agent.provider,
+        modelId: selectedModelId || (task as any)?.context?.model || null,
+        agentOutput: agentResult.output,
+        promptChars
+      });
+      this.taskRepo.appendLog(task.id, {
+        timestamp: Date.now(),
+        source: 'SYSTEM',
+        level: 'INFO',
+        message: `Usage ${costQuote.usageSource}: ${costQuote.usage.totalTokens.toLocaleString()} tok · API $${costQuote.costApiUsd.toFixed(4)} · Sub $${costQuote.costSubscriptionUsd.toFixed(4)} (pricing ${costQuote.pricingVersion})`,
+        metadata: {
+          type: 'USAGE_TELEMETRY',
+          usageSource: costQuote.usageSource,
+          tokens: costQuote.usage.totalTokens,
+          costApiUsd: costQuote.costApiUsd,
+          costSubscriptionUsd: costQuote.costSubscriptionUsd,
+          pricingVersion: costQuote.pricingVersion,
+          modelId: costQuote.modelId || null
+        }
+      });
 
-      const persistBriefHandoff = (resolutionSummary: string, qualityPassed: boolean) => {
+      const persistBriefHandoff = (
+        resolutionSummary: string,
+        qualityPassed: boolean,
+        agentOutput?: string | null
+      ) => {
         if (!mission || !agent) return;
         const current = this.missionRepo.findById(mission.id) || mission;
         let nextBrief = readMissionBrief(current) || brief;
@@ -1240,6 +1691,7 @@ export class MissionRunner {
           task,
           filesModified,
           resolutionSummary,
+          agentOutput: agentOutput || null,
           qualityPassed
         });
         writeMissionBrief(current, nextBrief);
@@ -1247,48 +1699,12 @@ export class MissionRunner {
       };
 
       // 11. Handle Review Verdict
-      if (reviewAssessment.verdict === 'WAITING_FOR_HUMAN') {
-        const pauseSummary = `Review paused: ${reviewAssessment.reasons.join('; ')}`;
-        this.lifecycle.transitionTask(task.id, 'WAITING_FOR_HUMAN', project, {
-          actorId: 'system',
-          actorType: 'SYSTEM',
-          resolutionSummary: pauseSummary
-        });
-
-        persistBriefHandoff(pauseSummary, true);
-
-        // Release workspace locks while waiting for human
-        this.workspaceManager.releaseAllForTask(task.id);
-        this.agentRepo.updateStatus(agent.id, 'IDLE', null);
-
-        return {
-          taskId: task.id,
-          taskTitle: task.title,
-          agentId: agent.id,
-          status: 'WAITING_FOR_HUMAN',
-          durationMs: Date.now() - startTime,
-          filesModified,
-          qualityPassed: true,
-          reviewVerdict: 'WAITING_FOR_HUMAN'
-        };
-      }
-
       if (reviewAssessment.verdict === 'REJECTED') {
         throw new Error(`Independent review rejected task: ${reviewAssessment.reasons.join('; ')}`);
       }
 
-      // 12. Complete Task (APPROVED -> DONE)
-      this.lifecycle.transitionTask(task.id, 'APPROVED', project, {
-        actorId: 'system',
-        actorType: 'SYSTEM'
-      });
-
-      const cleanPlanOutput =
-        (agentResult.output || '')
-          .replace(/\n?PAMC_ANTI_CONVERSATION_ID=[^\s\r\n]+/gi, '')
-          .replace(/\n?PAMC_CURSOR_CHAT_ID=[^\s\r\n]+/gi, '')
-          .trim();
-      const isPlanTask = /phase 1\b|architecture|\bplan\b/i.test(task.title || '') || task.requiredRole === 'ARCHITECT';
+      const cleanPlanOutput = sanitizeAgentSummary(agentResult.output || '', 100_000);
+      const isPlanTask = isPlanLikeTask(task);
       if (isPlanTask && cleanPlanOutput.length > 0) {
         const grounding = verifyPlanGrounding({ repoPath, planText: cleanPlanOutput });
         this.taskRepo.appendLog(task.id, {
@@ -1320,18 +1736,212 @@ export class MissionRunner {
             error: msg
           };
         }
+
+        // Spec inventory gate: APIs / BE fields / Nav before Code
+        if (mission) {
+          writeSpecInventoryStub(mission, repoPath, cleanPlanOutput);
+          const inv = assessSpecInventory(readSpecInventory(mission, repoPath));
+          this.taskRepo.appendLog(task.id, {
+            timestamp: Date.now(),
+            source: 'QUALITY_GATE',
+            level: inv.passed ? 'INFO' : 'WARN',
+            message: inv.passed
+              ? 'SPEC_INVENTORY gate PASS (APIs + BE fields + Nav).'
+              : `SPEC_INVENTORY gate BLOCKED: ${inv.reasons.join('; ')}`,
+            metadata: { type: 'SPEC_INVENTORY', ...inv }
+          });
+          if (!inv.passed) {
+            const msg = `SPEC_INVENTORY chưa đủ để sang Code: ${inv.reasons.join('; ')}`;
+            this.lifecycle.transitionTask(task.id, 'WAITING_FOR_HUMAN', project, {
+              actorId: 'system',
+              actorType: 'SYSTEM',
+              resolutionSummary: msg
+            });
+            this.workspaceManager.releaseAllForTask(task.id);
+            this.agentRepo.updateStatus(agent.id, 'IDLE', null);
+            return {
+              taskId: task.id,
+              taskTitle: task.title,
+              agentId: agent.id,
+              status: 'WAITING_FOR_HUMAN',
+              durationMs: Date.now() - startTime,
+              filesModified,
+              qualityPassed: false,
+              reviewVerdict: 'WAITING_FOR_HUMAN',
+              error: msg
+            };
+          }
+        }
+
+        // Full plan artifact for Cursor Duo / cross-agent Code (not just 260-char handoff)
+        if (mission && cleanPlanOutput.length > 40) {
+          try {
+            const { absoluteDir, relativeDir } = resolveMissionPacketDir(mission, repoPath);
+            const written = writePlanHandoffPack({
+              absoluteDir,
+              missionTitle: mission.title,
+              task,
+              agentId: agent.id,
+              planText: cleanPlanOutput,
+              filesAllowlist: brief.filesAllowlist
+            });
+            const live = this.missionRepo.findById(mission.id) || mission;
+            live.context = {
+              ...(live.context || {}),
+              packetDir: relativeDir,
+              planHandoffPath: `${relativeDir}/${written.relativeName}`,
+              planHandoffUpdatedAt: Date.now(),
+              planHandoffAgentId: agent.id
+            };
+            // New Plan supersedes chat deltas that triggered stale flag
+            clearRequirementsStale(live);
+            this.missionRepo.update(live);
+            this.taskRepo.appendLog(task.id, {
+              timestamp: Date.now(),
+              source: 'SYSTEM',
+              level: 'INFO',
+              message: `Wrote plan handoff pack ${written.relativeName} (${written.bytes} bytes) for downstream Code/QA; cleared requirementsStale`
+            });
+          } catch (err: any) {
+            this.taskRepo.appendLog(task.id, {
+              timestamp: Date.now(),
+              source: 'SYSTEM',
+              level: 'WARN',
+              message: `Failed to write PLAN.md handoff: ${err?.message || err}`
+            });
+          }
+        } else if (mission) {
+          // Plan approved with short output — still clear stale so DAG can proceed after human replan
+          try {
+            const live = this.missionRepo.findById(mission.id) || mission;
+            if (live.context?.requirementsStale) {
+              clearRequirementsStale(live);
+              this.missionRepo.update(live);
+            }
+          } catch {
+            /* ignore */
+          }
+        }
       }
+
+      // Delivery honesty: agent may return success JSON but refuse MR/push
+      if (isDeliveryOrReviewPhase(task.title, task.requiredRole)) {
+        const blocked = detectDeliveryBlocked(agentResult.output);
+        if (blocked) {
+          this.taskRepo.appendLog(task.id, {
+            timestamp: Date.now(),
+            source: 'QUALITY_GATE',
+            level: 'WARN',
+            message: blocked,
+            metadata: { type: 'DELIVERY_BLOCKED' }
+          });
+          this.lifecycle.transitionTask(task.id, 'WAITING_FOR_HUMAN', project, {
+            actorId: 'system',
+            actorType: 'SYSTEM',
+            resolutionSummary: blocked
+          });
+          this.workspaceManager.releaseAllForTask(task.id);
+          this.agentRepo.updateStatus(agent.id, 'IDLE', null);
+          if (mission) {
+            try {
+              this.missionRepo.updateStatus(mission.id, 'WAITING_APPROVAL');
+            } catch {
+              /* mission status enum may differ — ignore */
+            }
+          }
+          return {
+            taskId: task.id,
+            taskTitle: task.title,
+            agentId: agent.id,
+            status: 'WAITING_FOR_HUMAN',
+            durationMs: Date.now() - startTime,
+            filesModified,
+            qualityPassed: false,
+            reviewVerdict: 'WAITING_FOR_HUMAN',
+            error: blocked
+          };
+        }
+      }
+
+      if (reviewAssessment.verdict === 'WAITING_FOR_HUMAN') {
+        if (skillExecutionId) {
+          try { this.skillTelemetryRepo?.finalizeSkillExecutionOutcome(skillExecutionId, 'WAITING_FOR_HUMAN'); } catch {}
+        }
+        const pauseSummary = `Review paused: ${reviewAssessment.reasons.join('; ')}`;
+        this.lifecycle.transitionTask(task.id, 'WAITING_FOR_HUMAN', project, {
+          actorId: 'system',
+          actorType: 'SYSTEM',
+          resolutionSummary: pauseSummary
+        });
+
+        persistBriefHandoff(pauseSummary, true);
+
+        // Release workspace locks while waiting for human
+        this.workspaceManager.releaseAllForTask(task.id);
+        this.agentRepo.updateStatus(agent.id, 'IDLE', null);
+
+        return {
+          taskId: task.id,
+          taskTitle: task.title,
+          agentId: agent.id,
+          status: 'WAITING_FOR_HUMAN',
+          durationMs: Date.now() - startTime,
+          filesModified,
+          qualityPassed: true,
+          reviewVerdict: 'WAITING_FOR_HUMAN'
+        };
+      }
+
+      // 12. Complete Task (APPROVED -> DONE)
+      this.lifecycle.transitionTask(task.id, 'APPROVED', project, {
+        actorId: 'system',
+        actorType: 'SYSTEM'
+      });
+
       const doneSummary =
         isPlanTask && cleanPlanOutput.length > 20
           ? cleanPlanOutput.slice(0, 1600)
-          : 'Task executed, quality verified, and code review approved.';
+          : sanitizeAgentSummary(
+              agentResult.output || 'Task executed, quality verified, and code review approved.',
+              1600
+            ) || 'Task executed, quality verified, and code review approved.';
       this.lifecycle.transitionTask(task.id, 'DONE', project, {
         actorId: 'system',
         actorType: 'SYSTEM',
         resolutionSummary: doneSummary
       });
 
-      persistBriefHandoff(doneSummary, true);
+      // Share durable source insights from this agent into Project Memory for peers
+      try {
+        const liveForShare = this.projectRepo.findById(project.id) || project;
+        const currentMem = getProjectMemory(liveForShare);
+        const agentText = agentResult.output || cleanPlanOutput || doneSummary || '';
+        const pamcMem = parsePamcMemoryBlock(agentText);
+        const share = shareAgentInsightsIntoMemory({
+          current: currentMem,
+          repoPath,
+          agentText,
+          agentId: agent.id,
+          pamcBlock: pamcMem
+        });
+        if (share.shared) {
+          this.projectRepo.updateProjectMemory(project.id, share.memory);
+          this.taskRepo.appendLog(task.id, {
+            timestamp: Date.now(),
+            source: 'SYSTEM',
+            level: 'INFO',
+            message: `Project Memory shared by ${agent.id} via ${share.source} → v${share.versionAfter}`
+          });
+        }
+      } catch {
+        /* non-fatal */
+      }
+
+      persistBriefHandoff(
+        doneSummary,
+        true,
+        isPlanTask && cleanPlanOutput.length > 20 ? cleanPlanOutput : null
+      );
 
       if (mission) {
         try {
@@ -1349,13 +1959,22 @@ export class MissionRunner {
 
       this.taskRepo.update(task.id, {
         completedAt: Date.now(),
-        tokensUsed: estimatedTokens,
-        costUsd: estimatedCostUsd
+        tokensUsed: costQuote.usage.totalTokens,
+        costUsd: costQuote.costApiUsd,
+        costApiUsd: costQuote.costApiUsd,
+        costSubscriptionUsd: costQuote.costSubscriptionUsd,
+        usageTelemetry: serializeUsageTelemetry(costQuote)
       });
 
       // 13. Clean up locks and agent status
       this.workspaceManager.releaseAllForTask(task.id);
       this.agentRepo.updateStatus(agent.id, 'IDLE', null);
+
+      try {
+        if (skillExecutionId) {
+          this.skillTelemetryRepo?.finalizeSkillExecutionOutcome(skillExecutionId, 'DONE');
+        }
+      } catch {}
 
       try {
         this.pagbrRouter?.recordOutcomeAndLearn({
@@ -1371,7 +1990,7 @@ export class MissionRunner {
             reasons: reviewAssessment.reasons
           },
           durationMs: Date.now() - attemptStart,
-          costUsd: estimatedCostUsd
+          costUsd: costQuote.costApiUsd
         });
       } catch {}
 
@@ -1396,11 +2015,31 @@ export class MissionRunner {
       const quota = detectQuotaExhaustion(agent?.provider || 'agent', rawErr);
       const infraKind = !quota.isQuotaError ? this.detectTransientInfraFailure(rawErr) : null;
 
+      if (typeof skillExecutionId === 'string' && skillExecutionId) {
+        try {
+          this.skillTelemetryRepo?.finalizeSkillExecutionOutcome(
+            skillExecutionId,
+            quota.isQuotaError || infraKind ? 'INFRA_ERROR' : 'FAILED'
+          );
+        } catch {}
+      }
+
       if (quota.isQuotaError || infraKind) {
         if (agent) {
           if (quota.isQuotaError) {
-            this.quotaCooldowns.set(agent.id, Date.now() + 15 * 60_000);
-            this.pagbrRouter?.setQuotaCooldown(agent.id, 15 * 60_000, quota.summary);
+            const coolMs = Math.max(60_000, quota.cooldownMs || 15 * 60_000);
+            this.quotaCooldowns.set(agent.id, Date.now() + coolMs);
+            this.pagbrRouter?.setQuotaCooldown(agent.id, coolMs, quota.summary);
+            // Same-provider seats share the exhausted plan (e.g. all Cursor keys)
+            if (quota.severity === 'quota_exhausted' && agent.provider) {
+              for (const peer of this.agentRepo.list()) {
+                if (peer.id !== agent.id && peer.provider === agent.provider) {
+                  this.quotaCooldowns.set(peer.id, Date.now() + coolMs);
+                  this.pagbrRouter?.setQuotaCooldown(peer.id, coolMs, quota.summary);
+                  failedQuotaAgentIds.add(peer.id);
+                }
+              }
+            }
           }
           failedQuotaAgentIds.add(agent.id);
           try {
@@ -1416,22 +2055,67 @@ export class MissionRunner {
           } catch {}
         }
 
-        const nextCandidate = this.selectAgentForTask(task, undefined, failedQuotaAgentIds);
+        // Review/QA: prefer failover to a *different* provider (avoid Anti→Cursor then Cursor reviews Cursor)
+        let nextCandidate = this.selectAgentForTask(task, undefined, failedQuotaAgentIds);
+        let sameProviderFailover = false;
+        if (
+          this.isReviewOrQaTask(task) &&
+          agent &&
+          nextCandidate.agent &&
+          nextCandidate.agent.provider === agent.provider
+        ) {
+          const excludeSame = new Set(failedQuotaAgentIds);
+          for (const a of this.agentRepo.list()) {
+            if (a.provider === agent.provider) excludeSame.add(a.id);
+          }
+          const cross = this.selectAgentForTask(task, undefined, excludeSame);
+          if (cross.agent) {
+            nextCandidate = cross;
+          } else {
+            sameProviderFailover = true;
+          }
+        } else if (
+          agent &&
+          nextCandidate.agent &&
+          nextCandidate.agent.provider === agent.provider
+        ) {
+          sameProviderFailover = true;
+        }
+
         if (nextCandidate.agent && attempt < maxQuotaAttempts) {
           try {
             const failReason = quota.isQuotaError ? quota.summary : `Lỗi hạ tầng (${infraKind}): ${rawErr.slice(0, 160)}`;
+            const sameNote = sameProviderFailover
+              ? ' ⚠️ cùng provider (self-review risk)'
+              : '';
             this.taskRepo.appendLog(task.id, {
               timestamp: Date.now(),
               source: 'SYSTEM',
               level: 'WARN',
-              message: `${failReason} — PagbrRouter tự động chuyển sang ${nextCandidate.agent.name} (${nextCandidate.agent.provider})...`
+              message: `${failReason} — PagbrRouter tự động chuyển sang ${nextCandidate.agent.name} (${nextCandidate.agent.provider})${sameNote}...`
             });
+            if (mission && (infraKind === 'TIMEOUT_ZOMBIE' || sameProviderFailover)) {
+              try {
+                const live = this.missionRepo.findById(mission.id) || mission;
+                markTimeoutFailover(live, {
+                  taskId: task.id,
+                  fromProvider: agent?.provider || 'unknown',
+                  toProvider: nextCandidate.agent.provider,
+                  sameProvider: sameProviderFailover
+                });
+                this.missionRepo.update(live);
+              } catch {
+                /* ignore */
+              }
+            }
             this.taskRepo.update(task.id, {
               status: 'READY',
               assignedAgentId: null,
               leaseToken: null,
               leaseExpiresAt: null
             });
+            // Drop dead pulse from failed agent so watchdog cannot kill the next attempt
+            clearPulse(task.id);
             if (quota.isQuotaError) {
               eventBus.publish('agent.quota_exhausted' as any, {
                 missionId: mission?.id,
@@ -1641,6 +2325,54 @@ export class MissionRunner {
       throw new Error(`Project ${task.projectId} not found`);
     }
 
+    const mission = task.missionId ? this.missionRepo.findById(task.missionId) : null;
+    const staleBlock =
+      /REQUIREMENTS_STALE/i.test(String(task.resolutionSummary || '')) ||
+      (Boolean(mission?.context?.requirementsStale) && !isPlanLikeTask(task));
+
+    // Stale-req pause on Code/QA: human approve = accept REQUIREMENTS.md & re-run task (not mark DONE)
+    if (staleBlock && !isPlanLikeTask(task)) {
+      if (mission) {
+        clearRequirementsStale(mission);
+        this.missionRepo.update(mission);
+      }
+      this.taskRepo.update(task.id, {
+        status: 'READY',
+        assignedAgentId: null,
+        leaseToken: null,
+        leaseExpiresAt: null,
+        resolutionSummary: summary || `Human accepted updated requirements; re-queue Code/QA`
+      });
+      this.taskRepo.appendLog(task.id, {
+        timestamp: Date.now(),
+        source: 'SYSTEM',
+        level: 'INFO',
+        message:
+          'Human cleared REQUIREMENTS_STALE — task → READY (will run with updated REQUIREMENTS.md / project chat bridge)'
+      });
+      this.workspaceManager.releaseAllForTask(taskId);
+      this.auditRepo.log(approverId, 'USER', 'CLEAR_REQUIREMENTS_STALE', 'tasks', taskId, { summary });
+      let missionResumed = false;
+      if (task.missionId) {
+        try {
+          this.missionRepo.updateStatus(task.missionId, 'RUNNING');
+        } catch {
+          /* ignore */
+        }
+        missionResumed = true;
+        setImmediate(() => {
+          this.executeMission(task.missionId!).catch(() => {});
+        });
+      }
+      return { task: this.taskRepo.findById(taskId)!, missionResumed };
+    }
+
+    // Plan/SPEC human approve: clear stale so downstream Code can proceed after this Plan is DONE
+    if (mission?.context?.requirementsStale && isPlanLikeTask(task)) {
+      clearRequirementsStale(mission);
+      this.missionRepo.update(mission);
+    }
+
     // Advance through completion states with humanApproved flag
     this.lifecycle.transitionTask(task.id, 'APPROVED', project, {
       actorId: approverId,
@@ -1699,6 +2431,37 @@ export class MissionRunner {
     // 2. Clean up expired workspace locks
     const releasedLocks = this.workspaceManager.pruneExpiredLocks();
 
+    // 2b. After process restart: pulses are empty — fail orphan RUNNING tasks immediately
+    // (zombie watchdog would wait 90s; ops already lost the agent process)
+    const orphanRunning = this.taskRepo.list({ status: 'RUNNING' });
+    for (const t of orphanRunning) {
+      const msg =
+        'Zombie reclaim on PAMC start: task còn RUNNING nhưng không còn agent process/pulse sau restart.';
+      this.taskRepo.appendLog(t.id, {
+        timestamp: Date.now(),
+        source: 'SYSTEM',
+        level: 'ERROR',
+        message: msg
+      });
+      this.taskRepo.updateStatus(t.id, 'FAILED', msg);
+      this.workspaceManager.releaseAllForTask(t.id);
+      if (t.assignedAgentId) {
+        this.agentRepo.updateStatus(t.assignedAgentId, 'IDLE', null);
+      }
+      clearPulse(t.id);
+    }
+
+    // 2c. Reset BUSY agents that no longer own a RUNNING task
+    for (const a of this.agentRepo.list()) {
+      if (a.status !== 'BUSY') continue;
+      const stillRunning =
+        a.currentTaskId &&
+        this.taskRepo.findById(a.currentTaskId)?.status === 'RUNNING';
+      if (!stillRunning) {
+        this.agentRepo.updateStatus(a.id, 'IDLE', null);
+      }
+    }
+
     // 3. Scan for RUNNING missions that have ready tasks
     const runningMissions = this.missionRepo.list({ status: 'RUNNING' });
     const resumedMissions: string[] = [];
@@ -1726,13 +2489,55 @@ export class MissionRunner {
    */
   private resolveAgent(task: Task, preferredAgentId?: string, excludeIds?: Set<string>): Agent | null {
     const agents = this.agentRepo.list();
+    const mission = task.missionId ? this.missionRepo.findById(task.missionId) : null;
+    const mode = String(mission?.context?.executionMode || 'STANDARD');
+    const excludes = new Set(excludeIds || []);
+
+    // Anti luôn exclude khỏi resolve (dù status). STANDARD: Grok Build brain + Codex; hide duo seats.
+    excludes.add('agent-antigravity');
+    if (mode === 'CURSOR_DUO') {
+      excludes.add(CURSOR_AGENT_LEGACY);
+    } else {
+      excludes.add(CURSOR_AGENT_1);
+      excludes.add(CURSOR_AGENT_2);
+    }
+
     const isEligible = (a: Agent) =>
       a.status !== 'OFFLINE' &&
       a.status !== 'ERROR' &&
-      !excludeIds?.has(a.id) &&
+      !excludes.has(a.id) &&
       this.isRoleCompatible(a.role, task.requiredRole);
 
-    // Preferred provider (brain) — chỉ nhận nếu ĐÚNG role. Tránh gán Cursor vào ARCHITECT/PLAN.
+    if (mode === 'CURSOR_DUO') {
+      const wantCursor1 =
+        this.isReviewOrQaTask(task) ||
+        task.requiredRole === 'ARCHITECT' ||
+        task.requiredRole === 'PLANNER' ||
+        task.requiredRole === 'TECH_LEAD' ||
+        /phase 1\b|architecture|\bplan\b/i.test(task.title || '');
+      const duoPreferId = wantCursor1 ? CURSOR_AGENT_1 : CURSOR_AGENT_2;
+      const duoPreferred = this.agentRepo.findById(duoPreferId);
+      if (duoPreferred && isEligible(duoPreferred)) {
+        return duoPreferred;
+      }
+    } else {
+      // STANDARD: soft-align fallback với soft-bias — Grok Build brain / Codex hands (không hard-gate PAGBR).
+      const wantBrain =
+        this.isReviewOrQaTask(task) ||
+        task.requiredRole === 'ARCHITECT' ||
+        task.requiredRole === 'PLANNER' ||
+        task.requiredRole === 'TECH_LEAD' ||
+        task.requiredRole === 'BUSINESS_ANALYST' ||
+        /phase 1\b|architecture|\bplan\b/i.test(task.title || '');
+      const fleetPreferId = wantBrain ? CURSOR_AGENT_LEGACY : 'agent-codex';
+      const fleetPreferred = this.agentRepo.findById(fleetPreferId);
+      if (fleetPreferred && isEligible(fleetPreferred)) {
+        return fleetPreferred;
+      }
+    }
+
+    // Preferred agent id (brain / caller) — chỉ nhận nếu ĐÚNG role.
+    // Không hard-prefer provider ở đây: để PAGBR chấm điểm (soft bias optional trong scorer).
     if (preferredAgentId) {
       const preferred = this.agentRepo.findById(preferredAgentId);
       if (preferred && isEligible(preferred)) {
@@ -1740,19 +2545,18 @@ export class MissionRunner {
       }
     }
 
-    // 1. Exact role + specialization + IDLE
+    // 1. Exact role + specialization + IDLE (must respect excludeIds & status via isEligible)
     const exactIdleMatch = agents.find(
       (a) =>
+        isEligible(a) &&
         a.status === 'IDLE' &&
         a.role === task.requiredRole &&
         a.specializations.includes(task.requiredSpecialization)
     );
     if (exactIdleMatch) return exactIdleMatch;
 
-    // 2. Compatible role + IDLE
-    const compatIdleMatch = agents.find(
-      (a) => a.status === 'IDLE' && this.isRoleCompatible(a.role, task.requiredRole)
-    );
+    // 2. Compatible role + IDLE (must respect excludeIds & status via isEligible)
+    const compatIdleMatch = agents.find((a) => isEligible(a) && a.status === 'IDLE');
     if (compatIdleMatch) return compatIdleMatch;
 
     // 3. Compatible role even if BUSY
@@ -1762,4 +2566,34 @@ export class MissionRunner {
     // Không fallback agent sai role — để fail rõ, không dispatch nhầm
     return null;
   }
+}
+
+/**
+ * Compact handoff of completed upstream tasks in the same mission so downstream agents
+ * (Dev, QC, Docs) never lose context across fresh CLI/IDE sessions or agent failovers.
+ */
+function buildUpstreamHandoffBlock(missionTasks: Task[], currentTask: Task): string {
+  const deps = new Set(currentTask.dependencies || []);
+  const completed = missionTasks
+    .filter((t) => t.id !== currentTask.id && (t.status === 'DONE' || t.status === 'VERIFIED'))
+    .sort((a, b) => {
+      const aDep = deps.has(a.id) ? 1 : 0;
+      const bDep = deps.has(b.id) ? 1 : 0;
+      if (aDep !== bDep) return bDep - aDep;
+      return (b.completedAt || 0) - (a.completedAt || 0);
+    })
+    .slice(0, 4);
+
+  if (completed.length === 0) return '';
+
+  const lines = completed.map((t) => {
+    const files = (t.filesAffected || []).slice(0, 8).join(', ') || 'none';
+    const summary = String(t.resolutionSummary || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 260);
+    return `- [${t.requiredRole}] ${t.title} (files: ${files})${summary ? ` -> ${summary}` : ''}`;
+  });
+
+  return `[UPSTREAM HANDOFF — DO NOT RE-DO OR BREAK COMPLETED WORK]\n${lines.join('\n')}\n\n`;
 }

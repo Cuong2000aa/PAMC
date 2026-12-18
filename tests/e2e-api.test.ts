@@ -13,6 +13,7 @@ import { SQLiteDatabase } from '../src/db/database.js';
 import { PamcServer } from '../src/api/server.js';
 import { DatabaseBackupManager } from '../src/db/backup.js';
 
+import { createDefaultAdapterRegistry } from '../src/adapters/registry.js';
 import { sessionManager } from '../src/security/auth.js';
 
 describe('PAMC End-to-End API & Integration Suite', () => {
@@ -321,4 +322,79 @@ describe('PAMC End-to-End API & Integration Suite', () => {
       /failed PRAGMA integrity_check/
     );
   });
+  test('chat keeps requirements scoped, respects the mission workspace and reports verified edits', async t => {
+    const { tmpdir } = await import('node:os');
+    const { execFileSync } = await import('node:child_process');
+    // OS temp — not under repo .gitignore (data/ breaks verification `git add`)
+    const root = fs.mkdtempSync(path.join(tmpdir(), 'pamc-e2e-chat-'));
+    t.after(() => {
+      try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
+    });
+    const child = path.join(root, 'app');
+    fs.mkdirSync(child, { recursive: true });
+    execFileSync('git', ['init'], { cwd: root, stdio: 'pipe' });
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=t@local', 'commit', '--allow-empty', '-m', 'init'], {
+      cwd: root,
+      stdio: 'pipe'
+    });
+    const project = server.projectRepo.create({
+      name: 'Chat', slug: 'chat-test', description: '', repoPath: root, defaultBranch: 'main',
+      qualityPolicy: { requireLintPass: false, requireTypecheckPass: false, requireUnitTestPass: true,
+        requireDiffInspectionPass: true, requireSecretScanPass: true, requireHumanSignoffOnHighRisk: false }
+    });
+    const createMission = () => server.missionRepo.create({ projectId: project.id, title: 'Same title',
+      description: 'Original', status: 'RUNNING', priority: 'MEDIUM', riskLevel: 'LOW',
+      acceptanceCriteria: [], plannedTaskIds: [], context: { targetRepoPath: child } });
+    const first = createMission(), second = createMission();
+    const agent = server.agentRepo.register({ id: 'chat-test-cursor', name: 'Cursor', provider: 'cursor',
+      role: 'SOFTWARE_ENGINEER', specializations: ['NODEJS','SYSTEMS'], runtime: 'mcp', ideAssociation: 'cursor',
+      permissionPolicy: 'standard', capabilities: ['FILE_WRITE','COMMAND_EXEC'], status: 'IDLE', lastHeartbeat: Date.now() });
+    const adapter = createDefaultAdapterRegistry({ useMockTransport: true }).getByProvider('cursor')!;
+    t.mock.method(server.adapterRegistry, 'getByProvider', () => adapter);
+    const sends = t.mock.method(adapter, 'sendTask');
+    const post = async (route: string, body: object) => {
+      const res = await fetch(BASE_URL + route, { method: 'POST', headers: AUTH_HEADERS,
+        body: JSON.stringify({ agentId: agent.id, ...body }) });
+      return { status: res.status, data: await res.json() as any };
+    };
+    const pchat = '/api/projects/' + project.id + '/chat';
+    const mchat = '/api/missions/' + first.id + '/chat';
+    const question = { message: 'source hiện tại như thế nào?' };
+    assert.equal((await post(pchat, question)).status, 200);
+    assert.equal((await post(mchat, question)).status, 200);
+    const payload = sends.mock.calls.at(-1)!.arguments[1];
+    assert.equal(payload.workspacePath, child);
+    assert.equal(payload.context?.chatReadOnly, true);
+    for (const m of [first, second]) assert.equal(server.missionRepo.findById(m.id)?.description, 'Original');
+    assert.equal((await post(mchat, { ...question, subProjectPath: root })).status, 400);
+    assert.equal((await post(pchat, { ...question, action: 'apply_requirement' })).status, 400);
+    const count = sends.mock.callCount();
+    assert.equal((await post(pchat, { message: 'Bỏ nút X', action: 'apply_requirement', targetMissionId: first.id })).status, 200);
+    assert.equal(sends.mock.callCount(), count);
+    const applied = server.missionRepo.findById(first.id)!;
+    assert.equal(applied.context?.requirementsStale, true);
+    assert.match(fs.readFileSync(path.join(child, String(applied.context?.requirementsPath)), 'utf8'), /Bỏ nút X/);
+    assert.equal(server.missionRepo.findById(second.id)?.description, 'Original');
+    assert.ok(!fs.existsSync(path.join(child, 'docs/missions/same-title/REQUIREMENTS.md')));
+    const edit = await post('/api/missions/' + second.id + '/chat', { message: 'Update app behavior', action: 'edit_code' });
+    assert.equal(edit.status, 200);
+    const task = server.taskRepo.findById(edit.data.agentMessage.taskId)!;
+    assert.equal(task.workspacePath, child);
+    assert.equal(task.missionId, second.id);
+    assert.match(edit.data.agentMessage.content, /Tiêu chí chờ xác nhận: Update app behavior/);
+    assert.match(edit.data.agentMessage.content, /Kiểm tra:/);
+    assert.ok(
+      ['WAITING_FOR_HUMAN', 'FAILED', 'DONE', 'APPROVED'].includes(task.status),
+      edit.data.agentMessage.content
+    );
+    fs.writeFileSync(path.join(root, 'behavior.cjs'), 'module.exports = 42');
+    const behavior = `node -e "require('assert').equal(require('./behavior.cjs'),42)"`;
+    const verified = await post(pchat, { message: 'Check the exported value', action: 'edit_code',
+      acceptanceCriteria: ['Value is 42'], commands: { testCommand: behavior,
+        acceptanceTests: [{ criterion: 'Value is 42', command: behavior }] } });
+    assert.equal(verified.status, 200);
+    assert.match(verified.data.agentMessage.content, /ACCEPTANCE_TEST PASS/, verified.data.agentMessage.content);
+    assert.equal(server.taskRepo.findById(verified.data.agentMessage.metadata.taskId)?.status, 'DONE');
+  });
+
 });

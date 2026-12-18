@@ -1,13 +1,25 @@
 /**
  * Detects tasks stuck in RUNNING with no live agent pulse / dead PID.
+ * Failover-safe: ignores DEAD pulses during grace window and clears stale pulses
+ * when provider no longer matches the assigned agent.
  */
 
 import type { TaskRepository, AgentRepository, WorkspaceLockRepository } from '../db/repositories.js';
-import { getPulse, endPulse, getSilentThresholdMs, isPidAlive } from './execution-pulse.js';
+import {
+  getPulse,
+  endPulse,
+  clearPulse,
+  getSilentThresholdMs,
+  isPidAlive
+} from './execution-pulse.js';
 import { eventBus } from '../core/event-bus.js';
 
-const ZOMBIE_NO_PULSE_MS = Number(process.env.PAMC_ZOMBIE_NO_PULSE_MS || 90_000);
-const ZOMBIE_SILENT_MS = Number(process.env.PAMC_ZOMBIE_SILENT_MS || 12 * 60 * 1000);
+// Default 3m — Plan prep + Cursor→Codex failover often exceeds 90s without a
+// live agent PID yet; mission-runner now pulses during prep, but keep headroom.
+const ZOMBIE_NO_PULSE_MS = Number(process.env.PAMC_ZOMBIE_NO_PULSE_MS || 180_000);
+const ZOMBIE_SILENT_MS = Number(process.env.PAMC_ZOMBIE_SILENT_MS || 12 * 60_000);
+/** After failover / re-assign, do not treat DEAD leftover pulse as kill signal */
+const FAILOVER_GRACE_MS = Number(process.env.PAMC_FAILOVER_GRACE_MS || 60_000);
 
 export class ZombieWatchdog {
   private timer: NodeJS.Timeout | null = null;
@@ -15,7 +27,8 @@ export class ZombieWatchdog {
   constructor(
     private taskRepo: TaskRepository,
     private agentRepo: AgentRepository,
-    private lockRepo: WorkspaceLockRepository
+    private lockRepo: WorkspaceLockRepository,
+    private onTaskTerminalFailed?: (missionId: string | null | undefined) => void
   ) {}
 
   start(intervalMs = 15_000): void {
@@ -27,7 +40,6 @@ export class ZombieWatchdog {
         /* never crash server */
       }
     }, intervalMs);
-    // Allow process to exit in tests
     if (typeof this.timer.unref === 'function') this.timer.unref();
   }
 
@@ -44,24 +56,54 @@ export class ZombieWatchdog {
     let marked = 0;
 
     for (const task of running) {
-      const pulse = getPulse(task.id);
+      let pulse = getPulse(task.id);
       let reason: string | null = null;
 
+      // Stale DEAD pulse from previous agent after failover → drop it
+      if (pulse && pulse.liveness === 'DEAD') {
+        const sinceDead = now - (pulse.lastActivityAt || 0);
+        if (sinceDead < FAILOVER_GRACE_MS) {
+          clearPulse(task.id);
+          pulse = null;
+        }
+      }
+
+      // Provider mismatch (e.g. pulse still antigravity but task assigned to cursor)
+      if (pulse && task.assignedAgentId) {
+        const agent = this.agentRepo.findById(task.assignedAgentId);
+        if (
+          agent?.provider &&
+          pulse.provider &&
+          agent.provider !== pulse.provider &&
+          pulse.liveness !== 'LIVE'
+        ) {
+          clearPulse(task.id);
+          pulse = null;
+        }
+      }
+
       if (!pulse) {
-        // Prefer startedAt — updatedAt can be refreshed by failed re-dispatch and hide zombies
-        const anchor = task.startedAt || task.updatedAt || now;
+        // Prefer updatedAt so Cursor→Codex failover does not inherit stale startedAt
+        // from the failed attempt (that made age look like 150s+ with no pulse).
+        const anchor = Math.max(task.updatedAt || 0, task.startedAt || 0) || now;
         const age = now - anchor;
-        if (age >= ZOMBIE_NO_PULSE_MS) {
+        const sinceUpdate = now - (task.updatedAt || anchor);
+        if (age >= ZOMBIE_NO_PULSE_MS && sinceUpdate >= FAILOVER_GRACE_MS) {
           reason = `Zombie: status=RUNNING nhưng không có live pulse (im ${Math.round(age / 1000)}s). Agent process có lẽ đã chết khi PAMC restart/crash.`;
         }
       } else if (pulse.liveness === 'DEAD' || (pulse.pid && !isPidAlive(pulse.pid))) {
-        reason = `Zombie: agent process chết (pid=${pulse.pid ?? 'n/a'}, provider=${pulse.provider}).`;
-        endPulse(task.id, 'DEAD', reason);
+        // Only kill when DEAD is stale (not mid-failover)
+        const since = now - (pulse.lastActivityAt || pulse.startedAt || now);
+        if (since >= Math.min(ZOMBIE_NO_PULSE_MS, FAILOVER_GRACE_MS)) {
+          reason = `Zombie: agent process chết (pid=${pulse.pid ?? 'n/a'}, provider=${pulse.provider}).`;
+          endPulse(task.id, 'DEAD', reason);
+        } else {
+          clearPulse(task.id);
+        }
       } else if (
         pulse.liveness === 'SILENT' &&
         now - pulse.lastActivityAt >= Math.max(ZOMBIE_SILENT_MS, getSilentThresholdMs() * 4)
       ) {
-        // Very long silence with "alive" pid still — mark zombie if pid gone; else warn only via event
         if (pulse.pid && !isPidAlive(pulse.pid)) {
           reason = `Zombie: im lặng ${Math.round((now - pulse.lastActivityAt) / 1000)}s và PID không còn.`;
           endPulse(task.id, 'DEAD', reason);
@@ -87,12 +129,17 @@ export class ZombieWatchdog {
       if (task.assignedAgentId) {
         this.agentRepo.updateStatus(task.assignedAgentId, 'IDLE', null);
       }
-      endPulse(task.id, 'DEAD', reason);
+      clearPulse(task.id);
       eventBus.publish('task.zombie_detected' as any, {
         taskId: task.id,
         missionId: task.missionId,
         reason
       });
+      try {
+        this.onTaskTerminalFailed?.(task.missionId);
+      } catch {
+        /* ignore sync callback errors */
+      }
       marked += 1;
     }
 

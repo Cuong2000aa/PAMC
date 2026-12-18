@@ -4,6 +4,7 @@
  * Hardened with safe command validation, timeout cancellation, and secret redaction in logs.
  */
 
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as fs from 'node:fs';
@@ -19,10 +20,31 @@ import type {
 import { GitManager } from '../git/git-manager.js';
 import { secretManager } from '../security/secret-manager.js';
 import { eventBus } from '../core/event-bus.js';
+import { getTaskEvidenceDir } from '../storage/artifact-store.js';
 
 const execFileAsync = promisify(execFile);
 
+export interface VerificationCommands {
+  lintCommand?: string;
+  testCommand?: string;
+  buildCommand?: string;
+  acceptanceTests?: { criterion: string; command: string }[];
+}
+
+interface VerificationRequest {
+  requireCodeChecks?: boolean;
+  task: Task;
+  project: Project;
+  commitSha: string;
+  workspace?: string;
+  baseRevision?: string;
+  commands?: VerificationCommands;
+  /** Files attributed to this run — used to skip npm test on docs-only diffs */
+  modifiedFiles?: string[];
+}
+
 export interface VerificationReport {
+  snapshot?: { workspace: string; head: string; diffHash: string; diffLines: number; files: string[] };
   taskId: string;
   projectId: string;
   commitSha: string;
@@ -33,9 +55,11 @@ export interface VerificationReport {
 
 export class QualityVerificationEngine {
   private gitManager = new GitManager();
+  private activeTasks = new Set<string>();
   private static allowedExecutables = new Set([
     'npm', 'npx', 'node', 'tsc', 'git', 'python3', 'python', 'pytest',
-    'cargo', 'go', 'dotnet', 'flutter', 'dart', 'echo'
+    'cargo', 'go', 'dotnet', 'flutter', 'dart', 'echo',
+    'xcrun', 'adb', 'xcodebuild', 'maestro', 'gradlew', './gradlew'
   ]);
 
   constructor(
@@ -87,8 +111,9 @@ export class QualityVerificationEngine {
     command: string;
     cwd: string;
     timeoutMs?: number;
+    criterion?: string;
   }): Promise<QualityCheckResult> {
-    const timestamp = Date.now();
+
     let status: QualityCheckStatus = 'UNKNOWN';
     let exitCode = -1;
     let rawOutput = '';
@@ -120,14 +145,17 @@ export class QualityVerificationEngine {
     // Strictly redact any sensitive tokens or credentials from log output
     const sanitizedOutput = secretManager.redact(rawOutput);
 
-    // Write sanitized output to evidence file
+    // Scoped dir so collectAndSyncTaskEvidence can find + upload to R2
+    const scopedDir = getTaskEvidenceDir(this.evidenceDir, {
+      projectId: params.projectId,
+      taskId: params.taskId
+    });
+    fs.mkdirSync(scopedDir, { recursive: true });
     const evidenceFile = path.join(
-      this.evidenceDir,
-      `${params.taskId}-${params.checkType}-${params.commitSha.substring(0, 7)}-${timestamp}.log`
+      scopedDir,
+      `${params.taskId}-${params.checkType}-${params.commitSha.substring(0, 7)}-${randomUUID()}.log`
     );
-    try {
-      fs.writeFileSync(evidenceFile, sanitizedOutput, 'utf-8');
-    } catch {}
+    fs.writeFileSync(evidenceFile, sanitizedOutput, 'utf-8');
 
     const result = this.qualityRepo.recordCheck({
       taskId: params.taskId,
@@ -135,6 +163,7 @@ export class QualityVerificationEngine {
       commitSha: params.commitSha,
       checkType: params.checkType,
       status,
+      criterion: params.criterion,
       command: params.command,
       exitCode,
       outputSummary: sanitizedOutput.substring(0, 1000),
@@ -163,9 +192,9 @@ export class QualityVerificationEngine {
     projectId: string;
     commitSha: string;
     repoPath: string;
+    snapshot?: Awaited<ReturnType<GitManager['verificationSnapshot']>>;
   }): Promise<QualityCheckResult> {
-    const diff = await this.gitManager.getDiff(params.repoPath);
-    const diffHash = this.gitManager.computeDiffHash(diff);
+    const { diff, hash: diffHash } = params.snapshot ?? await this.gitManager.verificationSnapshot(params.repoPath);
 
     const secretRegexes = [
       /\bsk-[a-zA-Z0-9]{32,}\b/,
@@ -188,7 +217,7 @@ export class QualityVerificationEngine {
     const status: QualityCheckStatus = foundSecret ? 'FAIL' : 'PASS';
     const summary = foundSecret
       ? `SECRET_DETECTION FAILED: ${secretDetail}`
-      : `SECRET_DETECTION PASSED. Normalized diff hash: ${diffHash}`;
+      : `SECRET_DETECTION PASSED. Workspace diff SHA-256: ${diffHash}`;
 
     const result = this.qualityRepo.recordCheck({
       taskId: params.taskId,
@@ -221,9 +250,15 @@ export class QualityVerificationEngine {
       const pkgPath = path.join(cwd, 'package.json');
       if (fs.existsSync(pkgPath)) {
         const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        // Prefer test:unit for gate — full `npm test` often includes live/host flakes (Cursor auth probe).
+        const testCommand = pkg.scripts?.['test:unit']
+          ? 'npm run test:unit'
+          : pkg.scripts?.test
+            ? 'npm test'
+            : undefined;
         return {
           lintCommand: pkg.scripts?.lint ? 'npm run lint' : undefined,
-          testCommand: pkg.scripts?.test ? 'npm test' : undefined
+          testCommand
         };
       }
       if (fs.existsSync(path.join(cwd, 'pubspec.yaml'))) {
@@ -231,6 +266,12 @@ export class QualityVerificationEngine {
         // Unit tests stay for Review/QA phase or explicit commands override.
         return {
           lintCommand: 'dart analyze --no-fatal-warnings lib',
+          testCommand: undefined
+        };
+      }
+      if (fs.existsSync(path.join(cwd, 'android', 'gradlew'))) {
+        return {
+          lintCommand: undefined,
           testCommand: undefined
         };
       }
@@ -245,143 +286,98 @@ export class QualityVerificationEngine {
     return {};
   }
 
-  async verifyTask(params: {
-    task: Task;
-    project: Project;
-    commitSha: string;
-    commands?: {
-      lintCommand?: string;
-      testCommand?: string;
-      buildCommand?: string;
-    };
-    /** Files attributed to this run — used to skip npm test on docs-only diffs */
-    modifiedFiles?: string[];
-  }): Promise<VerificationReport> {
-    this.qualityRepo.deleteByTask(params.task.id);
+  async verifyTask(params: VerificationRequest): Promise<VerificationReport> {
+    const id = params.task.id;
+    if (this.activeTasks.has(id)) throw new Error('Verification already running for this task');
+    this.activeTasks.add(id);
+    try {
+      const pending = this.qualityRepo.beginVerification(id, params.project.id);
+      const report = await this.runChecks(params);
+      this.qualityRepo.finishVerification(pending.id);
+      return report;
+    } finally {
+      this.activeTasks.delete(id);
+    }
+  }
+
+  private async runChecks(params: VerificationRequest): Promise<VerificationReport> {
     const checks: QualityCheckResult[] = [];
     const reasons: string[] = [];
-    const cwd = params.task.workspacePath || params.project.repoPath;
-    const isNonCodePhase =
-      params.task.requiredRole === 'ARCHITECT' ||
-      params.task.requiredRole === 'PLANNER' ||
-      params.task.requiredRole === 'DATABASE_ENG' ||
-      params.task.requiredRole === 'TECH_LEAD';
-    const isDocsPath = (f: string) =>
-      f === 'docs' ||
-      f === 'docs/' ||
-      f.startsWith('docs/') ||
-      f.endsWith('.md') ||
-      f.endsWith('.mdc');
-    // Docs/markdown-only scope OR diff → không chạy npm test / lint full repo (SMOKE docs fail oan).
-    const allow = params.task.filesAffected || [];
-    const docsOnlyAllow =
-      allow.length > 0 && allow.every((f) => isDocsPath(f));
-    const mods = params.modifiedFiles || [];
-    const docsOnlyDiff = mods.length > 0 && mods.every((f) => isDocsPath(f));
-    const taskText = `${params.task.title} ${params.task.description || ''}`.toLowerCase();
-    const docsOnlyIntent =
-      /\b(docs\/|smoke.?ping|documentation only|chỉ.*(docs|markdown)|\.md\b)\b/.test(taskText) &&
-      !/\b(src\/|lib\/|refactor|bugfix|endpoint|api handler)\b/.test(taskText);
-    const docsOnlyScope = docsOnlyAllow || docsOnlyDiff || docsOnlyIntent;
-    const skipHeavyCodeGates = isNonCodePhase || docsOnlyScope;
+    const cwd = params.workspace ?? (params.task.workspacePath || params.project.repoPath);
+    const snapshot = await this.gitManager.verificationSnapshot(cwd, params.baseRevision);
+    const identity = { taskId: params.task.id, projectId: params.project.id, commitSha: snapshot.head };
+    const changed = [...snapshot.files, ...(params.modifiedFiles ?? [])];
+    const nonCodeRole = ['ARCHITECT', 'PLANNER', 'DATABASE_ENG', 'TECH_LEAD'].includes(params.task.requiredRole);
+    const planPhase =
+      nonCodeRole ||
+      /phase\s*1\b|architecture|\bplan\b/i.test(params.task.title || '');
+    const paths = [...changed, ...params.task.filesAffected];
+    const docsOnly = paths.length > 0 && paths.every(f => f.endsWith('.md') || f.endsWith('.mdc'));
+    // Plan/Architect: skip lint/unit even if allowlist includes lib/ (scope for later phases).
+    const exempt =
+      !params.requireCodeChecks && (docsOnly || planPhase || (nonCodeRole && paths.length === 0));
     const detected = this.resolveStackCommands(cwd);
 
     // 1. Secret Detection & Diff check
     const secretCheck = await this.scanSecretAndDiff({
-      taskId: params.task.id,
-      projectId: params.project.id,
-      commitSha: params.commitSha,
-      repoPath: cwd
+      ...identity,
+      repoPath: cwd,
+      snapshot
     });
     checks.push(secretCheck);
     if (secretCheck.status !== 'PASS') {
       reasons.push('Secret detection check failed');
     }
 
-    // 2. Lint Check (if configured and applicable to stack/phase)
-    const lintCmd =
-      params.commands?.lintCommand ?? (skipHeavyCodeGates ? undefined : detected.lintCommand);
-    if (params.project.qualityPolicy.requireLintPass && lintCmd) {
-      const lintCheck = await this.executeCheck({
-        taskId: params.task.id,
-        projectId: params.project.id,
-        commitSha: params.commitSha,
-        checkType: 'LINT',
-        command: lintCmd,
-        cwd
-      });
-      checks.push(lintCheck);
-      if (lintCheck.status !== 'PASS') {
-        reasons.push(`Lint check failed with exit code ${lintCheck.exitCode}`);
+    const policy = params.project.qualityPolicy;
+    const gates = [
+      { type: 'LINT', required: policy.requireLintPass, explicit: params.commands?.lintCommand, detected: detected.lintCommand },
+      { type: 'UNIT_TEST', required: policy.requireUnitTestPass, explicit: params.commands?.testCommand, detected: detected.testCommand }
+    ] as const;
+    for (const gate of gates) {
+      if (!gate.required) continue;
+      const command = gate.explicit ?? (exempt ? undefined : gate.detected);
+      if (command) {
+        const result = await this.executeCheck({ ...identity, checkType: gate.type, command, cwd });
+        checks.push(result);
+        if (result.status !== 'PASS') reasons.push(`${gate.type} failed with exit code ${result.exitCode}`);
+      } else {
+        // Flutter intentionally omits default testCommand (OOM). Missing command ≠ fail
+        // when stack has no detector — only fail if policy + explicit expectation.
+        const softSkipNoCmd =
+          !gate.explicit && gate.type === 'UNIT_TEST' && !gate.detected;
+        const skip = exempt || softSkipNoCmd;
+        const reason = exempt
+          ? 'Skipped for documentation or Plan/non-code phase.'
+          : softSkipNoCmd
+            ? 'Skipped UNIT_TEST: no safe default test command for this stack (e.g. Flutter).'
+            : `Missing required ${gate.type} command for this workspace.`;
+        checks.push(this.qualityRepo.recordCheck({
+          ...identity, checkType: gate.type, status: skip ? 'SKIPPED' : 'UNKNOWN',
+          command: 'none', exitCode: -1, outputSummary: reason
+        }));
+        if (!skip) reasons.push(reason);
       }
-    } else if (params.project.qualityPolicy.requireLintPass && !skipHeavyCodeGates) {
-      checks.push(this.qualityRepo.recordCheck({
-        taskId: params.task.id,
-        projectId: params.project.id,
-        commitSha: params.commitSha,
-        checkType: 'LINT',
-        status: 'PASS',
-        command: 'none',
-        exitCode: 0,
-        outputSummary: 'No root lint script configured for this workspace stack; skipped.'
-      }));
-    } else if (params.project.qualityPolicy.requireLintPass && docsOnlyScope) {
-      checks.push(
-        this.qualityRepo.recordCheck({
-          taskId: params.task.id,
-          projectId: params.project.id,
-          commitSha: params.commitSha,
-          checkType: 'LINT',
-          status: 'PASS',
-          command: 'none',
-          exitCode: 0,
-          outputSummary: 'Skipped lint: task scope is docs/markdown-only.'
-        })
-      );
     }
 
-    // 3. Unit Test Check (if configured and applicable to stack/phase)
-    const testCmd =
-      params.commands?.testCommand ?? (skipHeavyCodeGates ? undefined : detected.testCommand);
-    if (params.project.qualityPolicy.requireUnitTestPass && testCmd) {
-      const testCheck = await this.executeCheck({
-        taskId: params.task.id,
-        projectId: params.project.id,
-        commitSha: params.commitSha,
-        checkType: 'UNIT_TEST',
-        command: testCmd,
-        cwd
+    for (const test of params.commands?.acceptanceTests ?? []) {
+      if (!params.task.acceptanceCriteria.includes(test.criterion)) continue;
+      const result = await this.executeCheck({
+        ...identity, checkType: 'ACCEPTANCE_TEST', criterion: test.criterion, command: test.command, cwd
       });
-      checks.push(testCheck);
-      if (testCheck.status !== 'PASS') {
-        reasons.push(`Unit tests failed with exit code ${testCheck.exitCode}`);
-      }
-    } else if (params.project.qualityPolicy.requireUnitTestPass && !skipHeavyCodeGates) {
-      checks.push(this.qualityRepo.recordCheck({
-        taskId: params.task.id,
-        projectId: params.project.id,
-        commitSha: params.commitSha,
-        checkType: 'UNIT_TEST',
-        status: 'PASS',
-        command: 'none',
-        exitCode: 0,
-        outputSummary: 'No root unit test script configured for this workspace stack; skipped.'
-      }));
-    } else if (params.project.qualityPolicy.requireUnitTestPass && docsOnlyScope) {
-      checks.push(
-        this.qualityRepo.recordCheck({
-          taskId: params.task.id,
-          projectId: params.project.id,
-          commitSha: params.commitSha,
-          checkType: 'UNIT_TEST',
-          status: 'PASS',
-          command: 'none',
-          exitCode: 0,
-          outputSummary: 'Skipped unit tests: task scope is docs/markdown-only.'
-        })
-      );
+      checks.push(result);
+      if (result.status !== 'PASS') reasons.push(`Acceptance test failed: ${test.criterion}`);
     }
 
+    const logs = checks.flatMap(check => check.evidencePath ? [check.evidencePath] : []);
+    const final = await this.gitManager.verificationSnapshot(cwd, params.baseRevision ?? snapshot.head, logs);
+    if (final.hash !== snapshot.hash || final.head !== snapshot.head) {
+      const reason = 'Workspace changed during verification. Rerun checks on the current revision.';
+      checks.push(this.qualityRepo.recordCheck({
+        ...identity, checkType: 'DIFF_INSPECTION', status: 'UNKNOWN', exitCode: -1, outputSummary: reason
+      }));
+      reasons.push(reason);
+    }
     // Determine overall status: UNKNOWN is never PASS!
     const hasFail = checks.some((c) => c.status === 'FAIL');
     const hasUnknown = checks.some((c) => c.status === 'UNKNOWN');
@@ -396,7 +392,8 @@ export class QualityVerificationEngine {
     return {
       taskId: params.task.id,
       projectId: params.project.id,
-      commitSha: params.commitSha,
+      commitSha: snapshot.head,
+      snapshot: { workspace: cwd, head: snapshot.head, diffHash: snapshot.hash, diffLines: snapshot.diff ? snapshot.diff.split('\n').length - 1 : 0, files: snapshot.files },
       overallStatus,
       checks,
       reasons

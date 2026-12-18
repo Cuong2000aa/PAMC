@@ -19,6 +19,7 @@ import {
   loadProjectConventions,
   type ProjectConventions
 } from '../planning/project-scanner.js';
+import { defaultExecutionModeFromEnv } from '../adapters/cursor-keys.js';
 
 const SIMPLE_PATTERN =
   /\b(typo|rename|copy|docs?\s*only|documentation|changelog|bump\s*version|readme|comment|whitespace|format\s*only|sửa\s*chính\s*tả|đổi\s*tên)\b/i;
@@ -62,6 +63,8 @@ export function computeRulesFingerprint(repoPath: string): string {
 export function detectMissionComplexity(mission: Mission): MissionComplexity {
   const mode = (mission.context?.executionMode as MissionExecutionMode | undefined) || 'STANDARD';
   if (mode === 'SOLO_ANTIGRAVITY') return 'SIMPLE';
+  // CURSOR_DUO always uses full Plan→Code DAG (two Cursor accounts)
+  if (mode === 'CURSOR_DUO') return 'STANDARD';
   if (mission.riskLevel === 'LOW') return 'SIMPLE';
 
   const text = `${mission.title} ${mission.description}`;
@@ -81,10 +84,21 @@ export function buildInitialBrief(params: {
   projectMemoryHash?: string;
 }): MissionBrief {
   const { mission, project, repoPath, stack } = params;
-  const complexity = detectMissionComplexity(mission);
-  const executionMode: MissionExecutionMode =
-    (mission.context?.executionMode as MissionExecutionMode) ||
-    (complexity === 'SIMPLE' ? 'SOLO_ANTIGRAVITY' : 'STANDARD');
+  let executionMode: MissionExecutionMode =
+    (mission.context?.executionMode as MissionExecutionMode) || 'STANDARD';
+  if (!mission.context?.executionMode) {
+    const fromEnv = defaultExecutionModeFromEnv();
+    if (fromEnv === 'CURSOR_DUO') executionMode = 'CURSOR_DUO';
+    else if (fromEnv === 'STANDARD') executionMode = 'STANDARD';
+  }
+  const missionForComplexity: Mission = {
+    ...mission,
+    context: { ...(mission.context || {}), executionMode }
+  };
+  const complexity = detectMissionComplexity(missionForComplexity);
+  if (!mission.context?.executionMode && executionMode !== 'CURSOR_DUO') {
+    executionMode = complexity === 'SIMPLE' ? 'SOLO_ANTIGRAVITY' : 'STANDARD';
+  }
 
   const fingerprint = computeRulesFingerprint(repoPath);
   const conventions = params.conventions || loadProjectConventions(repoPath);

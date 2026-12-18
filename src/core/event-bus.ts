@@ -11,6 +11,7 @@ export type EventType =
   | 'task.assigned'
   | 'task.leased'
   | 'task.reclaimed'
+  | 'task.updated'
   | 'agent.registered'
   | 'agent.status_changed'
   | 'agent.heartbeat'
@@ -22,7 +23,18 @@ export type EventType =
   | 'workflow.step_changed'
   | 'workflow.completed'
   | 'security.alert'
-  | 'human.approval_required';
+  | 'human.approval_required'
+  | 'mission.created'
+  | 'mission.updated'
+  | 'mission.deleted'
+  | 'mission.chat'
+  | 'project.chat'
+  | 'project.memory_shared'
+  | 'agent.quota_exhausted'
+  | 'agent.stream_chunk'
+  | 'execution.pulse'
+  | 'cursor.connected'
+  | 'task.zombie_detected';
 
 export interface EventEnvelope<T = unknown> {
   id: string;

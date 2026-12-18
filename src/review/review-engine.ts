@@ -58,7 +58,7 @@ export class ReviewEngine {
     project: Project;
     verificationReport: VerificationReport;
     modifiedFiles: string[];
-    diffContent: string;
+    diffContent?: string;
   }): Promise<ReviewAssessment> {
     const { task, project, verificationReport, modifiedFiles, diffContent } = params;
     const reasons: string[] = [];
@@ -83,7 +83,7 @@ export class ReviewEngine {
       };
     }
 
-    if (verificationReport.overallStatus === 'UNKNOWN') {
+    if (verificationReport.overallStatus !== 'PASS') {
       reasons.push('Quality check returned UNKNOWN status. Under PAMC policy Q3, UNKNOWN is never treated as PASS.');
       return {
         taskId: task.id,
@@ -123,7 +123,7 @@ export class ReviewEngine {
     }
 
     // 3. Diff Size and Risk Scaling
-    const diffLines = diffContent.split('\n').length;
+    const diffLines = verificationReport.snapshot?.diffLines ?? (diffContent ?? '').split('\n').length;
     if (diffLines > 500) {
       riskScore += 30;
       recommendations.push('Large diff (>500 lines). Recommend breaking task into smaller incremental slices.');
@@ -138,22 +138,25 @@ export class ReviewEngine {
     }
 
     // 4. Acceptance Criteria Verification
-    if (task.acceptanceCriteria.length > 0) {
-      reasons.push(`Verified ${task.acceptanceCriteria.length} acceptance criteria against automated test evidence`);
-    }
+    const missing = task.acceptanceCriteria.filter(criterion => {
+      const check = verificationReport.checks.find(c => c.taskId === task.id &&
+        c.commitSha === verificationReport.commitSha && c.checkType === 'ACCEPTANCE_TEST' &&
+        c.criterion === criterion && c.status === 'PASS' && c.evidencePath);
+      reasons.push(check ? `Verified "${criterion}" with check ${check.id}.` : `Needs confirmation: ${criterion}`);
+      return !check;
+    });
 
-    // 5. Determine Human Signoff Requirement (Decision Q11)
-    const requiresHumanSignoff =
+    const requiresHumanSignoff = missing.length > 0 ||
       (effectiveRisk === 'HIGH' || effectiveRisk === 'CRITICAL') ||
       Boolean(project.qualityPolicy.requireHumanSignoffOnHighRisk && (task.riskLevel === 'HIGH' || task.riskLevel === 'EXTREME'));
 
     const verdict = requiresHumanSignoff ? 'WAITING_FOR_HUMAN' : 'APPROVED';
     const approved = !requiresHumanSignoff;
 
-    if (requiresHumanSignoff) {
+    if (requiresHumanSignoff && !missing.length) {
       reasons.push(`Human signoff required for ${effectiveRisk}-risk operation under project governance policy`);
-    } else {
-      reasons.push('Automated risk review completed successfully with 100% green quality evidence');
+    } else if (!requiresHumanSignoff) {
+      reasons.push('Automated risk review completed successfully with applicable checks passed');
     }
 
     return {

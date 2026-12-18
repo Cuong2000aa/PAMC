@@ -47,7 +47,7 @@ export type MissionStatus =
   | 'CANCELLED';
 
 /** How a mission is staffed across the IT-department bot fleet */
-export type MissionExecutionMode = 'STANDARD' | 'SOLO_ANTIGRAVITY';
+export type MissionExecutionMode = 'STANDARD' | 'SOLO_ANTIGRAVITY' | 'CURSOR_DUO';
 
 /** Complexity routing used by the technical planner */
 export type MissionComplexity = 'SIMPLE' | 'STANDARD';
@@ -132,7 +132,7 @@ export type TechnicalSpecialization =
   | 'RUST'
   | 'SYSTEMS';
 
-export type AgentProvider = 'cursor' | 'antigravity' | 'claude_code' | 'custom';
+export type AgentProvider = 'cursor' | 'antigravity' | 'claude_code' | 'codex' | 'custom';
 
 export type AgentRuntime = 'mcp' | 'acp' | 'pty' | 'cli' | 'adapter';
 
@@ -143,7 +143,7 @@ export interface Agent {
   name: string;
   provider: AgentProvider;
   runtime: AgentRuntime;
-  ideAssociation: 'cursor' | 'antigravity' | 'claude' | 'terminal';
+  ideAssociation: 'cursor' | 'antigravity' | 'claude' | 'codex' | 'terminal';
   role: FunctionalRole;
   specializations: TechnicalSpecialization[];
   capabilities: string[];
@@ -180,7 +180,14 @@ export interface Task {
   startedAt?: number | null;
   completedAt?: number | null;
   tokensUsed?: number;
+  /** Primary / API list-price equivalent (USD) */
   costUsd?: number;
+  /** Explicit API list-price column (mirrors costUsd for CEO dual reporting) */
+  costApiUsd?: number;
+  /** Amortized subscription cost for these tokens (USD) */
+  costSubscriptionUsd?: number;
+  /** JSON TaskCostQuote: usage breakdown + pricingVersion + MEASURED|ESTIMATED */
+  usageTelemetry?: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -231,6 +238,7 @@ export interface Project {
 export type QualityCheckType =
   | 'BUILD'
   | 'UNIT_TEST'
+  | 'ACCEPTANCE_TEST'
   | 'INTEGRATION_TEST'
   | 'E2E_TEST'
   | 'LINT'
@@ -239,7 +247,7 @@ export type QualityCheckType =
   | 'DIFF_INSPECTION'
   | 'SECRET_DETECTION';
 
-export type QualityCheckStatus = 'PASS' | 'FAIL' | 'UNKNOWN' | 'NOT_APPLICABLE';
+export type QualityCheckStatus = 'PASS' | 'FAIL' | 'UNKNOWN' | 'SKIPPED' | 'NOT_APPLICABLE';
 
 export interface QualityCheckResult {
   id: string;
@@ -247,6 +255,7 @@ export interface QualityCheckResult {
   projectId: string;
   commitSha: string;
   checkType: QualityCheckType;
+  criterion?: string;
   status: QualityCheckStatus;
   command?: string;
   exitCode: number;

@@ -84,6 +84,8 @@ describe('Cursor Database MCP Integration Suite', () => {
     assert.ok(toolNames.includes('pamc_db_schema'));
     assert.ok(toolNames.includes('pamc_task_get'));
     assert.ok(toolNames.includes('pamc_task_report_progress'));
+    assert.ok(toolNames.includes('pamc_task_list_waiting'));
+    assert.ok(toolNames.includes('pamc_task_approve'));
     assert.ok(toolNames.includes('pamc_audit_log'));
   });
 
@@ -255,6 +257,92 @@ describe('Cursor Database MCP Integration Suite', () => {
     const refreshed = taskRepo.findById(task.id);
     assert.ok(refreshed);
     assert.ok(refreshed?.executionLogs.some((l) => l.message.includes('[Cursor IDE] Implemented MCP listener')));
+  });
+
+  it('lists WAITING_FOR_HUMAN and approves via PAMC API (pamc_task_approve)', async () => {
+    const project = projectRepo.create({
+      name: 'Approve Test',
+      slug: 'approve-test',
+      description: 'Test',
+      repoPath: '/tmp/repo-approve',
+      defaultBranch: 'main',
+      qualityPolicy: {
+        requireLintPass: false,
+        requireTypecheckPass: false,
+        requireUnitTestPass: false,
+        requireSecretScanPass: false,
+        requireDiffInspectionPass: false,
+        requireHumanSignoffOnHighRisk: false
+      }
+    });
+
+    const waiting = taskRepo.create({
+      projectId: project.id,
+      title: 'Phase 1 Architecture',
+      description: 'Needs human signoff',
+      status: 'WAITING_FOR_HUMAN',
+      priority: 'HIGH',
+      riskLevel: 'MEDIUM',
+      requiredRole: 'ARCHITECT',
+      requiredSpecialization: 'TYPESCRIPT',
+      dependencies: [],
+      acceptanceCriteria: ['Plan OK'],
+      filesAffected: ['docs/'],
+      resolutionSummary: 'WAITING_FOR_HUMAN: Plan review'
+    });
+
+    const listRes = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 81,
+      method: 'tools/call',
+      params: { name: 'pamc_task_list_waiting', arguments: { limit: 10 } }
+    });
+    const listData = JSON.parse((listRes as any).result.content[0].text);
+    assert.ok(listData.tasks.some((t: any) => t.taskId === waiting.id));
+
+    const approveServer = new CursorDbMcpServer({
+      db,
+      role: 'operator',
+      environment: 'development',
+      apiFetch: async (url, init) => {
+        if (url.includes('/api/auth/login')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ token: 'mock' }),
+            json: async () => ({ token: 'mock' })
+          };
+        }
+        assert.match(url, new RegExp(`/api/tasks/${waiting.id}/approve`));
+        assert.equal(init?.method, 'POST');
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              task: { id: waiting.id, status: 'DONE' },
+              missionResumed: true
+            }),
+          json: async () => ({
+            task: { id: waiting.id, status: 'DONE' },
+            missionResumed: true
+          })
+        };
+      }
+    });
+
+    const approveRes = await approveServer.handleRequest({
+      jsonrpc: '2.0',
+      id: 82,
+      method: 'tools/call',
+      params: {
+        name: 'pamc_task_approve',
+        arguments: { taskId: waiting.id, summary: 'OK via MCP test' }
+      }
+    });
+    const approveData = JSON.parse((approveRes as any).result.content[0].text);
+    assert.equal(approveData.success, true);
+    assert.equal(approveData.missionResumed, true);
   });
 
   it('queries audit logs via pamc_audit_log', async () => {

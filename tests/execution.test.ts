@@ -18,7 +18,7 @@ describe('PAMC Execution & Workspace Concurrency Suite', () => {
     const registry = createDefaultAdapterRegistry({ useMockTransport: true });
     const adapters = registry.list();
 
-    assert.strictEqual(adapters.length, 3);
+    assert.strictEqual(adapters.length, 4); // cursor, antigravity, claude, codex
 
     const cursor = registry.getById('cursor-adapter');
     assert.ok(cursor);

@@ -1,11 +1,11 @@
 /**
- * PAMC IT Department role matrix (2-bot mode: Antigravity + Cursor)
+ * PAMC IT Department role matrix (Grok Build brain + Codex hands; Anti/Claude OFFLINE)
  * Maps logical engineering roles onto the physical agent fleet.
  */
 
 import type { Agent, FunctionalRole } from '../core/types.js';
 
-/** Architecture / coordination bay (Antigravity) */
+/** Architecture / coordination bay (Grok Build Brain — provider id cursor) */
 const ARCHITECTURE_BAY: FunctionalRole[] = [
   'ARCHITECT',
   'PLANNER',
@@ -16,7 +16,7 @@ const ARCHITECTURE_BAY: FunctionalRole[] = [
   'DOCS_ENG'
 ];
 
-/** Engineering bay (Cursor) — implementation + DB + QA when no dedicated QA bot */
+/** Engineering bay (Codex Hands) — implementation + DB + QA */
 const ENGINEERING_BAY: FunctionalRole[] = [
   'SOFTWARE_ENGINEER',
   'FRONTEND_DEV',
@@ -100,5 +100,14 @@ export function isAgentEligibleForDepartmentTask(agent: Agent, requiredRole: Fun
 export const IT_DEPARTMENT_AGENT_IDS = {
   antigravity: 'agent-antigravity',
   cursor: 'agent-cursor',
-  claude: 'agent-claude'
+  cursor1: 'agent-cursor-1',
+  cursor2: 'agent-cursor-2',
+  claude: 'agent-claude',
+  codex: 'agent-codex'
 } as const;
+
+/** Agents kept in DB/schema but never shown in Mission Control UI / GET /api/agents */
+export const HIDDEN_FLEET_AGENT_IDS = new Set<string>([
+  'agent-cursor-1',
+  'agent-cursor-2'
+]);

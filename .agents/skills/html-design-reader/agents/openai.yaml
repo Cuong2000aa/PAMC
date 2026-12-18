@@ -1,0 +1,7 @@
+# OpenAI Codex / Agents skill metadata
+interface:
+  display_name: "HTML Design Reader"
+  short_description: "Parse large Previous/Final HTML design dumps without flooding context"
+default_prompt: |
+  Use the html-design-reader skill. Run scripts/parse_html_design.py on the HTML path,
+  then read INDEX.md / CHANGELOG.md / REVIEW-ISSUES.md and only the screens needed.

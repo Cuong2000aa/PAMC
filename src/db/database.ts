@@ -401,5 +401,88 @@ export class SQLiteDatabase implements IDatabase {
           .run(9, '009_pagbr_phase0_foundation', Date.now());
       });
     }
+
+    // 11. Check migration v10 (Phase SI-1: Skill Registry & Execution Instrumentation)
+    const v10Row = this.prepare('SELECT version FROM schema_migrations WHERE version = 10;').get();
+    if (!v10Row) {
+      this.transaction(() => {
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS skill_registry (
+            skill_id TEXT PRIMARY KEY,
+            version TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            description TEXT NOT NULL,
+            supported_roles_json TEXT NOT NULL DEFAULT '[]',
+            specializations_json TEXT NOT NULL DEFAULT '[]',
+            supported_task_types_json TEXT NOT NULL DEFAULT '[]',
+            required_capabilities_json TEXT NOT NULL DEFAULT '[]',
+            risk_constraints_json TEXT NOT NULL DEFAULT '[]',
+            dependencies_json TEXT NOT NULL DEFAULT '[]',
+            updated_at INTEGER NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS skill_executions (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            mission_id TEXT,
+            attempt_no INTEGER NOT NULL DEFAULT 1,
+            agent_id TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            config_fingerprint TEXT NOT NULL,
+            task_context_json TEXT NOT NULL DEFAULT '{}',
+            skill_ids_json TEXT NOT NULL DEFAULT '[]',
+            skill_versions_json TEXT NOT NULL DEFAULT '{}',
+            skill_hashes_json TEXT NOT NULL DEFAULT '{}',
+            selection_rationale TEXT NOT NULL DEFAULT '',
+            execution_outcome TEXT NOT NULL DEFAULT 'RUNNING',
+            created_at INTEGER NOT NULL,
+            completed_at INTEGER,
+            FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+          );
+          CREATE INDEX IF NOT EXISTS idx_se_task ON skill_executions(task_id, created_at DESC);
+          CREATE INDEX IF NOT EXISTS idx_se_agent ON skill_executions(agent_id, model_id, created_at DESC);
+        `);
+        this.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);')
+          .run(10, '010_skill_registry_instrumentation', Date.now());
+      });
+    }
+
+    // 12. Dual CEO cost telemetry (API list-price + subscription amortization)
+    const v11Row = this.prepare('SELECT version FROM schema_migrations WHERE version = 11;').get();
+    if (!v11Row) {
+      this.transaction(() => {
+        for (const ddl of [
+          'ALTER TABLE tasks ADD COLUMN cost_api_usd REAL DEFAULT 0;',
+          'ALTER TABLE tasks ADD COLUMN cost_subscription_usd REAL DEFAULT 0;',
+          "ALTER TABLE tasks ADD COLUMN usage_telemetry TEXT DEFAULT NULL;"
+        ]) {
+          try {
+            this.db.exec(ddl);
+          } catch {}
+        }
+        // Backfill API column from legacy cost_usd where present
+        try {
+          this.db.exec(
+            'UPDATE tasks SET cost_api_usd = COALESCE(cost_usd, 0) WHERE cost_api_usd IS NULL OR cost_api_usd = 0;'
+          );
+        } catch {}
+        this.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);')
+          .run(11, '011_dual_cost_usage_telemetry', Date.now());
+      });
+    }
+    if (!this.prepare('SELECT version FROM schema_migrations WHERE version = 12').get()) {
+      this.transaction(() => {
+        if (!this.prepare('PRAGMA table_info(quality_checks)').all().some(c => c.name === 'criterion')) {
+          this.exec('ALTER TABLE quality_checks ADD COLUMN criterion TEXT');
+        }
+        this.exec(`UPDATE quality_checks SET status = CASE
+          WHEN output_summary LIKE '%docs/markdown-only%' THEN 'SKIPPED' ELSE 'UNKNOWN' END,
+          exit_code = -1 WHERE status = 'PASS' AND command = 'none'
+          AND check_type IN ('LINT', 'UNIT_TEST')`);
+        this.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .run(12, '012_quality_evidence', Date.now());
+      });
+    }
   }
 }

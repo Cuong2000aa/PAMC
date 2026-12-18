@@ -105,6 +105,24 @@ export class GitManager {
   }
 
   /**
+   * Restore tracked files to HEAD (scoped revert — never resets whole repo).
+   */
+  async restoreFiles(repoPath: string, files: string[]): Promise<void> {
+    const clean = files.map((f) => f.trim()).filter(Boolean);
+    if (clean.length === 0) return;
+    const chunkSize = 40;
+    for (let i = 0; i < clean.length; i += chunkSize) {
+      const chunk = clean.slice(i, i + chunkSize);
+      // git restore (Git 2.23+) with checkout fallback
+      try {
+        await this.runGit(repoPath, ['restore', '--source=HEAD', '--workdir', '--staged', '--', ...chunk]);
+      } catch {
+        await this.runGit(repoPath, ['checkout', 'HEAD', '--', ...chunk]);
+      }
+    }
+  }
+
+  /**
    * Get branch name, status, and file changes
    */
   async getStatus(repoPath: string): Promise<GitStatusResult> {
@@ -160,6 +178,48 @@ export class GitManager {
     }
   }
 
+  async verificationHead(cwd: string): Promise<string | undefined> {
+    try {
+      return await this.runGit(cwd, ['rev-parse', '--verify', 'HEAD']);
+    } catch (error: any) {
+      if (error.code !== 128 || !/not a git repository|Needed a single revision/i.test(error.stderr || '')) throw error;
+      return undefined;
+    }
+  }
+
+  /** Use a private index for intent-to-add entries, keeping the working index untouched. */
+  async verificationSnapshot(cwd: string, base?: string, excludeLogs: string[] = []) {
+    const head = await this.verificationHead(cwd);
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pamc-index-'));
+    try {
+      const tempIndex = path.join(dir, 'index');
+      const env: NodeJS.ProcessEnv = { ...process.env, GIT_INDEX_FILE: tempIndex };
+      if (head) {
+        const index = await this.runGit(cwd, ['rev-parse', '--git-path', 'index']);
+        await fs.promises.copyFile(path.resolve(cwd, index), tempIndex);
+      } else {
+        // Unversioned workspaces and repositories before their first commit use an empty tree.
+        env.GIT_DIR = path.join(dir, 'git');
+        env.GIT_WORK_TREE = cwd;
+        await execFileAsync('git', ['init', '--quiet', '--bare', env.GIT_DIR], { cwd });
+      }
+      const options = { cwd, env, maxBuffer: 16 * 1024 * 1024, timeout: 60_000 };
+      const revision = head ?? (await execFileAsync('git', ['hash-object', '-w', '-t', 'tree', '--', os.devNull], options)).stdout.trim();
+      const baseline = base ?? revision;
+      if (!/^[0-9a-f]{40,64}$/.test(baseline)) throw new Error('Invalid verification baseline');
+      const paths = ['.', ...excludeLogs.map(f => path.relative(cwd, f))
+        .filter(f => f && !f.startsWith('..' + path.sep) && !path.isAbsolute(f))
+        .map(f => ':(exclude,literal)' + f.split(path.sep).join('/'))];
+      await execFileAsync('git', ['add', '--intent-to-add', '--', '.'], options);
+      const args = ['diff', '--no-ext-diff', '--no-textconv', '--ita-invisible-in-index'];
+      const { stdout: diff } = await execFileAsync('git', [...args, '--binary', baseline, '--', ...paths], options);
+      const { stdout: names } = await execFileAsync('git', [...args, '--name-only', '-z', baseline, '--', ...paths], options);
+      return { head: revision, diff, files: names.split('\0').filter(Boolean), hash: createHash('sha256').update(diff).digest('hex') };
+    } finally {
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  }
+
   /**
    * Compute deterministic SHA-256 hash of normalized diff content
    */
@@ -189,6 +249,17 @@ export class GitManager {
   /**
    * Stage specific task files and commit, preventing contamination of unrelated user modifications (Section 11)
    */
+  private async buildCommitArgs(repoPath: string, message: string, author: string): Promise<string[]> {
+    let name = '';
+    let email = '';
+    try { name = (await this.runGit(repoPath, ['config', 'user.name'])).trim(); } catch {}
+    try { email = (await this.runGit(repoPath, ['config', 'user.email'])).trim(); } catch {}
+    const parsed = author.match(/^(.+?)\s*<([^>]+)>$/);
+    const finalName = name || (parsed ? parsed[1].trim() : 'PAMC Bot');
+    const finalEmail = email || (parsed ? parsed[2].trim() : 'bot@pamc.local');
+    return ['-c', `user.name=${finalName}`, '-c', `user.email=${finalEmail}`, 'commit', '-m', message, `--author=${author}`];
+  }
+
   async createScopedCommit(params: {
     repoPath: string;
     filesToStage?: string[];
@@ -219,7 +290,8 @@ export class GitManager {
       );
     }
 
-    await this.runGit(params.repoPath, ['commit', '-m', params.message, `--author=${author}`]);
+    const commitArgs = await this.buildCommitArgs(params.repoPath, params.message, author);
+    await this.runGit(params.repoPath, commitArgs);
     return this.runGit(params.repoPath, ['rev-parse', 'HEAD']);
   }
 
@@ -246,7 +318,8 @@ export class GitManager {
     for (const f of paths) {
       await this.runGit(repoPath, ['add', '--', f]);
     }
-    await this.runGit(repoPath, ['commit', '-m', message, `--author=${authorLine}`]);
+    const commitArgs = await this.buildCommitArgs(repoPath, message, authorLine);
+    await this.runGit(repoPath, commitArgs);
     return this.runGit(repoPath, ['rev-parse', 'HEAD']);
   }
 
@@ -315,6 +388,44 @@ export class GitManager {
       passed: reasons.length === 0,
       reasons
     };
+  }
+
+  /**
+   * Unpushed commits that touch any of the given paths (mission already committed locally).
+   */
+  async listUnpushedCommitsTouchingFiles(
+    repoPath: string,
+    branch: string,
+    files: string[],
+    remote: string = 'origin'
+  ): Promise<Array<{ sha: string; message: string }>> {
+    if (!files.length) return [];
+    const remoteRef = `${remote}/${branch}`;
+    let commitRange = 'HEAD';
+    try {
+      await this.runGit(repoPath, ['rev-parse', '--verify', remoteRef]);
+      commitRange = `${remoteRef}..HEAD`;
+    } catch {
+      /* no remote tracking — inspect HEAD only (caller usually checks message/scope) */
+      commitRange = 'HEAD';
+    }
+
+    const out = await this.runGit(repoPath, [
+      'log',
+      commitRange === 'HEAD' ? '-1' : commitRange,
+      '--format=%H|%s',
+      '--',
+      ...files
+    ]).catch(() => '');
+
+    return out
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [sha, ...rest] = line.split('|');
+        return { sha, message: rest.join('|').trim() };
+      });
   }
 
   /**

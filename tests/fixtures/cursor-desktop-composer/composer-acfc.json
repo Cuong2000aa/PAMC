@@ -1,0 +1,12 @@
+{
+  "name": "ACFC App",
+  "createdAt": 1700000000000,
+  "lastUpdatedAt": 1700000020000,
+  "trackedGitRepos": ["/Users/it/Documents/Mobile_ACFC"],
+  "fullConversationHeadersOnly": [
+    { "bubbleId": "b-user-1", "type": 1, "createdAt": 1700000005000 },
+    { "bubbleId": "b-tool-1", "type": 3 },
+    { "bubbleId": "b-asst-1", "type": 2, "createdAt": 1700000010000 },
+    { "bubbleId": "b-img-1", "type": 1, "createdAt": 1700000015000 }
+  ]
+}

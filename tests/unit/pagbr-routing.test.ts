@@ -17,6 +17,7 @@ import {
 import { selectAgentTeam } from '../../src/routing/team-selector.js';
 import { RoutingTelemetryRepository } from '../../src/routing/telemetry-repo.js';
 import { PagbrRouter } from '../../src/routing/router.js';
+import { MissionRunner } from '../../src/missions/mission-runner.js';
 import type { Agent, Task } from '../../src/core/types.js';
 
 function makeAgent(overrides: Partial<Agent> & { id: string }): Agent {
@@ -373,6 +374,147 @@ test('PagbrRouter end-to-end learning, checkpoint persistence, and benchmark sum
   const summary = telemetry.getBenchmarkSummary(14);
   assert.strictEqual(summary.totalDecisions, 1);
   assert.strictEqual(summary.verifiedPassRate, 1);
+
+  db.close();
+});
+
+test('P0/P1 Routing Reliability: SHADOW preserves baseline, parallelChecks fails closed, and promptHash versions fingerprints', () => {
+  const db = new SQLiteDatabase(':memory:');
+  db.runMigrations();
+  const agentRepo = new AgentRepository(db);
+  const telemetry = new RoutingTelemetryRepository(db);
+  const shadowRouter = new PagbrRouter(telemetry, { mode: 'SHADOW' });
+
+  const cursor = agentRepo.register(makeAgent({ id: 'agent-cursor', provider: 'cursor', role: 'SOFTWARE_ENGINEER' }));
+  const anti = agentRepo.register(makeAgent({ id: 'agent-anti', provider: 'antigravity', role: 'ARCHITECT' }));
+
+  // 1. Even if anti scores higher for an architecture task, SHADOW must execute baselineAgentId (cursor)
+  const archTask = makeTask({
+    id: 'task-shadow-arch',
+    title: 'Phase 1 Architecture Plan',
+    requiredRole: 'ARCHITECT',
+    filesAffected: ['docs/plan.md']
+  });
+  const shadowEval = shadowRouter.evaluateSingle({
+    task: archTask,
+    agents: [anti, cursor],
+    baselineAgentId: cursor.id,
+    recordTelemetry: false
+  });
+  assert.strictEqual(shadowEval.result.selected?.id, cursor.id);
+  assert.ok(shadowEval.result.ranked.length === 2);
+
+  // 2. Omitting parallelChecks must fail closed (never PARALLEL_INDEPENDENT)
+  const p1 = extractTaskCapabilityProfile(makeTask({ id: 'tp-1', filesAffected: ['src/a/'] }));
+  const p2 = extractTaskCapabilityProfile(makeTask({ id: 'tp-2', filesAffected: ['src/b/'] }));
+  const unsafePlan = selectAgentTeam({
+    readyProfiles: [p1, p2],
+    candidates: [anti, cursor],
+    statsByAgent: new Map()
+  });
+  assert.notStrictEqual(unsafePlan.strategy, 'PARALLEL_INDEPENDENT');
+
+  // 3. Changing promptConfigHash (e.g. SKILL.md edit) must create a new configFingerprint
+  const fpA = shadowRouter.ensureAgentFingerprints([cursor], 'skill-hash-v1').get(cursor.id)!.configFingerprint;
+  const fpB = shadowRouter.ensureAgentFingerprints([cursor], 'skill-hash-v2').get(cursor.id)!.configFingerprint;
+  assert.notStrictEqual(fpA, fpB);
+
+  // 4. SHADOW with null/ineligible baselineAgentId must return null (never silently fall back to PAGBR winner)
+  const nullBaselineShadow = shadowRouter.evaluateSingle({
+    task: archTask,
+    agents: [anti, cursor],
+    baselineAgentId: null,
+    recordTelemetry: false
+  });
+  assert.strictEqual(nullBaselineShadow.result.selected, null);
+  assert.ok(nullBaselineShadow.result.ranked.length === 2);
+
+  // 5. MissionRunner with preferredAgentId=null: baseline resolveAgent() picks cursor (SOFTWARE_ENGINEER + FLUTTER IDLE),
+  // even when PAGBR ranks anti higher (e.g. after recording positive outcomes for anti on this bucket)
+  const projectRepo = new ProjectRepository(db);
+  const missionRepo = new MissionRepository(db);
+  const taskRepo = new TaskRepository(db);
+  const project = projectRepo.create({
+    name: 'Shadow Test Proj',
+    slug: 'shadow-test-proj',
+    description: 'Test',
+    repoPath: '/tmp/shadow-test',
+    defaultBranch: 'main',
+    qualityPolicy: {
+      requireLintPass: false,
+      requireTypecheckPass: false,
+      requireUnitTestPass: false,
+      requireSecretScanPass: true,
+      requireDiffInspectionPass: false,
+      requireHumanSignoffOnHighRisk: false
+    }
+  });
+  const mission = missionRepo.create({
+    projectId: project.id,
+    title: 'Shadow Baseline Test',
+    description: 'Test SHADOW baseline resolution',
+    status: 'RUNNING',
+    priority: 'MEDIUM',
+    riskLevel: 'LOW',
+    acceptanceCriteria: ['OK'],
+    plannedTaskIds: []
+  });
+  const flutterTask = taskRepo.create(
+    makeTask({
+      id: 'task-shadow-flutter',
+      projectId: project.id,
+      missionId: mission.id,
+      title: 'Implement UI widget',
+      requiredRole: 'SOFTWARE_ENGINEER',
+      requiredSpecialization: 'FLUTTER',
+      filesAffected: ['lib/ui.dart']
+    })
+  );
+  // Train PAGBR so anti has a higher posterior than cursor for this task bucket
+  const trainEval = shadowRouter.evaluateSingle({
+    task: flutterTask,
+    agents: [anti, cursor],
+    baselineAgentId: anti.id
+  });
+  shadowRouter.recordOutcomeAndLearn({
+    task: flutterTask,
+    agent: anti,
+    attemptNo: 1,
+    terminalStatus: 'DONE',
+    routingDecisionId: trainEval.decision?.id,
+    verification: { overallStatus: 'PASS' },
+    review: { verdict: 'APPROVED', riskScore: 10, reasons: [] }
+  });
+  // Make cursor match specialization (FLUTTER) so baseline resolveAgent() picks cursor over anti (ARCHITECT),
+  // while PAGBR ranks anti #1
+  const cursorFlutter = agentRepo.register(
+    makeAgent({
+      id: 'agent-cursor-flutter',
+      provider: 'cursor',
+      role: 'SOFTWARE_ENGINEER',
+      specializations: ['FLUTTER']
+    })
+  );
+  const runner = new MissionRunner(
+    missionRepo,
+    taskRepo,
+    projectRepo,
+    agentRepo,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    undefined,
+    undefined,
+    shadowRouter
+  );
+  const selectedInShadow = (runner as any).selectAgentForTask(flutterTask, null);
+  assert.strictEqual(selectedInShadow.agent?.id, cursorFlutter.id);
 
   db.close();
 });

@@ -1,6 +1,6 @@
 /**
  * PAMC Anti Brain — Antigravity is the sole thinking Chief of Staff.
- * PAMC stores directives; Cursor/others execute. Policy fallback keeps the pipeline
+ * PAMC stores directives; Grok Build (provider id: cursor) / others execute. Policy fallback keeps the pipeline
  * moving when Anti has not yet written an order.
  */
 
@@ -61,7 +61,7 @@ const ORDER_EXECUTOR: Record<BrainOrderKind, BrainOrderExecutor> = {
   IMPLEMENT: 'cursor',
   VERIFY: 'cursor',
   REWORK: 'cursor',
-  REVIEW_DELIVER: 'antigravity',
+  REVIEW_DELIVER: 'cursor',
   ESCALATE_HUMAN: 'human',
   COMPLETE: 'pamc'
 };
@@ -187,16 +187,29 @@ export function proposeNextDirective(input: {
   }
 
   if (!isMemoryWarmedForBrain(memory)) {
-    const ready = tasks.find((t) => t.status === 'READY') || tasks[0];
-    return mk(
-      'WARM_MEMORY',
-      `Project Memory is ${memory?.status || 'EMPTY'} — Cursor must warm before Anti plans deeply`,
-      ready?.id
+    const readyList = tasks.filter((t) => t.status === 'READY');
+    // Warm is for pre-plan. If Plan/Code already DONE and only QA/Delivery remain,
+    // do NOT block the DAG forever on WARM_MEMORY (was spinning Sync/Chạy lại).
+    const warmCompatible = readyList.find(
+      (t) => orderMatchesTask('WARM_MEMORY', t) || orderMatchesTask('PLAN', t) || orderMatchesTask('IMPLEMENT', t)
     );
+    const lateOnly =
+      readyList.length > 0 &&
+      readyList.every(
+        (t) => orderMatchesTask('VERIFY', t) || orderMatchesTask('REVIEW_DELIVER', t)
+      );
+    if (!lateOnly) {
+      const ready = warmCompatible || readyList[0] || tasks[0];
+      return mk(
+        'WARM_MEMORY',
+        `Project Memory is ${memory?.status || 'EMPTY'} — Grok Build must warm before Anti plans deeply`,
+        ready?.id
+      );
+    }
   }
 
   if (lastFailedTaskId) {
-    return mk('REWORK', `QC/execution failed on task ${lastFailedTaskId} — Cursor rework; do not jump to delivery`, lastFailedTaskId);
+    return mk('REWORK', `QC/execution failed on task ${lastFailedTaskId} — Grok Build rework; do not jump to delivery`, lastFailedTaskId);
   }
 
   const ready = tasks.filter((t) => t.status === 'READY');
@@ -216,22 +229,22 @@ export function proposeNextDirective(input: {
     return mk('PLAN', 'Memory WARMED — Anti plans scope/AC/allowlist', focus.id);
   }
   if (phase === 'IMPL') {
-    return mk('IMPLEMENT', 'Anti ordered implementation bay (Cursor Dev)', focus.id);
+    return mk('IMPLEMENT', 'Anti ordered implementation bay (Grok Build / Cursor Dev)', focus.id);
   }
   if (phase === 'VERIFY') {
-    return mk('VERIFY', 'Anti ordered QC bay (Cursor)', focus.id);
+    return mk('VERIFY', 'Anti ordered QC bay (Grok Build)', focus.id);
   }
   if (phase === 'DELIVER') {
     const risk = (focus.riskLevel || mission.riskLevel) as TaskRiskLevel;
     if (requireHumanOnHighRisk && (risk === 'HIGH' || risk === 'CRITICAL')) {
       return mk('ESCALATE_HUMAN', `Delivery risk ${risk} — human sign-off before push`, focus.id);
     }
-    return mk('REVIEW_DELIVER', 'Anti Tech Lead reviews + commit/PR', focus.id);
+    return mk('REVIEW_DELIVER', 'Grok Build Tech Lead reviews + commit/PR (Push + MR)', focus.id);
   }
   if (phase === 'SOLO') {
-    return mk('REVIEW_DELIVER', 'Solo Anti path — review and deliver', focus.id);
+    return mk('REVIEW_DELIVER', 'Solo path — Grok Build review and deliver', focus.id);
   }
-  return mk('IMPLEMENT', 'Default: Cursor implements next READY task', focus.id);
+  return mk('IMPLEMENT', 'Default: Grok Build implements next READY task', focus.id);
 }
 
 export function buildAntiBrainOrder(input: {
