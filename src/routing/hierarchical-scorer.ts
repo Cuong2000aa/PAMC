@@ -24,11 +24,63 @@ export function computeSoftRolePrior(agent: Agent, profile: TaskCapabilityProfil
     profile.specialization as Agent['specializations'][number]
   );
 
-  if (exactRole && exactSpec) return 0.75;
-  if (compatRole && exactSpec) return 0.68;
-  if (exactRole || compatRole) return 0.58;
-  if (exactSpec) return 0.52;
-  return 0.40; // soft floor — never zero, never hard-blocked by role
+  let prior = 0.40; // soft floor — never zero, never hard-blocked by role
+  if (exactRole && exactSpec) prior = 0.75;
+  else if (compatRole && exactSpec) prior = 0.68;
+  else if (exactRole || compatRole) prior = 0.58;
+  else if (exactSpec) prior = 0.52;
+
+  // Optional soft provider bias (does NOT short-circuit selection).
+  // Role-split: PAMC_BRAIN_PROVIDER (plan/review/Push+MR = Grok Build / provider cursor)
+  // + PAMC_CODE_PROVIDER (code/QA = Codex), fallback PAMC_PREFERRED_PROVIDER.
+  // Optional PAMC_PREFERRED_PROVIDER_UNTIL=YYYY-MM-DD.
+  return applyOptionalProviderSoftBias(agent, prior, profile.taskKind);
+}
+
+/** Plan / review / Push+MR (DELIVERY) → brain bay (Grok Build). */
+const BRAIN_TASK_KINDS = new Set(['PLAN_ARCH', 'CODE_REVIEW', 'DELIVERY']);
+/** Implementation / QA / DB → code bay (Codex). */
+const CODE_TASK_KINDS = new Set(['CODE_EDIT', 'TEST_VERIFY', 'DB_INSPECT']);
+
+function preferredProviderForTaskKind(taskKind?: string): string {
+  const brain = String(process.env.PAMC_BRAIN_PROVIDER || '')
+    .trim()
+    .toLowerCase();
+  const code = String(process.env.PAMC_CODE_PROVIDER || '')
+    .trim()
+    .toLowerCase();
+  const legacy = String(process.env.PAMC_PREFERRED_PROVIDER || '')
+    .trim()
+    .toLowerCase();
+
+  const kind = String(taskKind || '').toUpperCase();
+  if (brain && BRAIN_TASK_KINDS.has(kind)) return brain;
+  if (code && CODE_TASK_KINDS.has(kind)) return code;
+  // No task kind (unit tests / legacy call) → prefer explicit split defaults then legacy
+  if (!kind) return code || brain || legacy;
+  return legacy;
+}
+
+/** Mild prior nudge only — quality/UCB/latency/cost still dominate. Auto-expires via UNTIL. */
+export function applyOptionalProviderSoftBias(
+  agent: Agent,
+  softPrior: number,
+  taskKind?: string
+): number {
+  const pref = preferredProviderForTaskKind(taskKind);
+  if (!pref) return softPrior;
+
+  const untilRaw = String(process.env.PAMC_PREFERRED_PROVIDER_UNTIL || '').trim();
+  if (untilRaw) {
+    const untilMs = Date.parse(untilRaw.includes('T') ? untilRaw : `${untilRaw}T23:59:59`);
+    if (Number.isFinite(untilMs) && Date.now() > untilMs) return softPrior;
+  }
+
+  if (String(agent.provider || '').toLowerCase() !== pref) return softPrior;
+
+  const boost = Number(process.env.PAMC_PREFERRED_PROVIDER_SOFT_BOOST || 0.06);
+  const delta = Number.isFinite(boost) ? Math.max(0, Math.min(0.12, boost)) : 0.06;
+  return Math.min(0.82, softPrior + delta);
 }
 
 export function computeHierarchicalPosterior(
@@ -81,6 +133,7 @@ export function selectSingleAgent(params: {
   statsByAgent: Map<string, { config: AgentConfigVersion; stats: HierarchicalStatsSnapshot }>;
   policy?: RouterPolicyConfig;
   mode?: RouterMode;
+  baselineAgentId?: string | null;
   gateCtx?: HardGateContext;
   rng?: () => number;
 }): SingleSelectionResult {
@@ -168,6 +221,22 @@ export function selectSingleAgent(params: {
 
   let chosenIdx = 0;
   let propensity = 1.0;
+
+  // BASELINE & SHADOW: execute ONLY baseline agent (when eligible) while keeping PAGBR's ranked scores for counterfactual logging.
+  // Never silently fall back to PAGBR winner if baselineAgentId is null or ineligible.
+  if (mode === 'BASELINE' || mode === 'SHADOW') {
+    const baseIdx = params.baselineAgentId
+      ? ranked.findIndex((r) => r.agentId === params.baselineAgentId)
+      : -1;
+    const chosenAgent =
+      baseIdx >= 0 ? eligible.find((a) => a.id === ranked[baseIdx].agentId) || null : null;
+    return {
+      selected: chosenAgent,
+      propensity: 1.0,
+      ranked,
+      hardGateFiltered
+    };
+  }
 
   if (mode === 'CANARY' && eligible.length > 1 && !isHighRisk && policy.canaryRate > 0) {
     const eps = Math.min(0.5, Math.max(0.01, policy.canaryRate));

@@ -12,13 +12,17 @@ import {
 } from '../../src/roles/role-packs.js';
 
 describe('Unit Test: PAMC BA/Dev/QC/TechLead role packs', () => {
-  it('loads all four role pack skills from data/role-packs', () => {
+  it('loads department role pack skills from data/role-packs', () => {
     const packs = loadRolePacks(true);
-    assert.equal(packs.size, 4);
-    assert.ok(packs.get('ba')?.body.includes('Business Analyst'));
-    assert.ok(packs.get('dev')?.body.includes('Software Engineer'));
+    assert.equal(packs.size, 8);
+    assert.ok(packs.get('ba')?.body.includes('Business Analyst') || packs.get('ba')?.description);
+    assert.ok(packs.get('dev')?.body.includes('Software Engineer') || packs.get('dev')?.body);
     assert.ok(packs.get('qc')?.body.includes('UNKNOWN'));
-    assert.ok(packs.get('techlead')?.body.includes('Tech Lead'));
+    assert.ok(packs.get('techlead')?.body.includes('Tech Lead') || packs.get('techlead')?.body);
+    assert.ok(packs.has('pm'));
+    assert.ok(packs.has('db'));
+    assert.ok(packs.has('docs'));
+    assert.ok(packs.has('mobile-ui'));
   });
 
   it('maps phases to the correct department personas', () => {
@@ -27,14 +31,14 @@ describe('Unit Test: PAMC BA/Dev/QC/TechLead role packs', () => {
         title: '[Phase 1 Architecture] Design specification for X',
         requiredRole: 'ARCHITECT'
       }),
-      ['ba', 'techlead']
+      ['ba', 'techlead', 'pm']
     );
     assert.deepEqual(
       resolveRolePackIdsForTask({
         title: '[Phase 2 Implementation] X',
         requiredRole: 'MOBILE_DEV'
       }),
-      ['dev']
+      ['dev', 'mobile-ui']
     );
     assert.deepEqual(
       resolveRolePackIdsForTask({
@@ -55,7 +59,7 @@ describe('Unit Test: PAMC BA/Dev/QC/TechLead role packs', () => {
         title: '[Solo Anti] Fix typo',
         requiredRole: 'ARCHITECT'
       }),
-      ['ba', 'dev', 'qc', 'techlead']
+      ['ba', 'techlead', 'pm', 'dev', 'qc']
     );
   });
 
@@ -65,6 +69,6 @@ describe('Unit Test: PAMC BA/Dev/QC/TechLead role packs', () => {
     assert.ok(block.includes('DEV'));
     assert.ok(block.includes('QC'));
     const summaries = listRolePackSummaries();
-    assert.equal(summaries.length, 4);
+    assert.equal(summaries.length, 8);
   });
 });

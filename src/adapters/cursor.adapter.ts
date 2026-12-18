@@ -28,8 +28,23 @@ import {
   formatChatLineForWs
 } from './agent-stream-format.js';
 import { createCursorChatId, isCursorChatId } from './cursor-chat-bind.js';
+import { extractUsageFromAgentOutput } from '../billing/parse-usage.js';
+import { unwrapAgentVisibleText } from './agent-output.js';
+import { resolveCursorApiKey } from './cursor-keys.js';
+import { sanitizeModelForCursorProvider } from './cursor-model.js';
+import { buildCleanCliEnv } from './cli-env.js';
 
 const execFileAsync = promisify(execFile);
+
+/** @deprecated use buildCleanCliEnv — kept for tests/imports */
+export function buildCursorCliEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return buildCleanCliEnv(base);
+}
+
+function usageFromOutput(output: string): Record<string, unknown> | null {
+  const parsed = extractUsageFromAgentOutput(output, { provider: 'cursor', source: 'MEASURED' });
+  return parsed?.raw || null;
+}
 
 /** Cheap git dirty list — avoid `-uall` (Mobile_ACFC worktrees → multi‑MB / SIGKILL). */
 function listGitPorcelainPaths(workspacePath: string): string[] {
@@ -56,6 +71,7 @@ function listGitPorcelainPaths(workspacePath: string): string[] {
       .map((line) => line.trim())
       .filter(Boolean)
       .map((line) => line.replace(/^[MADRCU?!]{1,2}\s+/, '').replace(/^.* -> /, ''))
+      // Legacy nested PPApp/ under Mobile_ACFC; keep filter harmless for sibling layout
       .filter((p) => p && !p.startsWith('.worktrees/') && !p.startsWith('PPApp/'))
       .slice(0, 400);
   } catch {
@@ -89,6 +105,7 @@ export class CursorAdapter implements IIDEAdapter {
       filesChanged?: string[];
       blockedReason?: string;
       status?: ExecutionHandle['status'];
+      usage?: Record<string, unknown> | null;
     }
   >();
   private runningProcesses = new Map<string, ChildProcess>();
@@ -143,16 +160,39 @@ export class CursorAdapter implements IIDEAdapter {
     return null;
   }
 
+  /** Soft-cache for `cursor agent status` (~2.5s CLI). */
+  private authStatusCache: {
+    at: number;
+    value: { authenticated: boolean; reason?: string; details?: string };
+  } | null = null;
+
+  private static readonly AUTH_STATUS_TTL_MS = Number(process.env.PAMC_CURSOR_AUTH_TTL_MS || 60_000);
+
   /**
    * Real check of Cursor agent authentication status
    */
-  public async checkAuthStatus(): Promise<{ authenticated: boolean; reason?: string; details?: string }> {
+  public async checkAuthStatus(options?: {
+    fresh?: boolean;
+  }): Promise<{ authenticated: boolean; reason?: string; details?: string }> {
     if (this.useMockTransport) {
       return { authenticated: true, details: 'Mock transport authentication bypass' };
     }
 
-    if (process.env.CURSOR_API_KEY || process.env.CURSOR_AUTH_TOKEN) {
-      return { authenticated: true, details: 'API key configured via environment' };
+    if (
+      resolveCursorApiKey('agent-cursor').apiKey ||
+      resolveCursorApiKey('agent-cursor-1').apiKey ||
+      resolveCursorApiKey('agent-cursor-2').apiKey
+    ) {
+      return { authenticated: true, details: 'Cursor API key(s) configured via environment (single or duo)' };
+    }
+
+    const now = Date.now();
+    if (
+      !options?.fresh &&
+      this.authStatusCache &&
+      now - this.authStatusCache.at < CursorAdapter.AUTH_STATUS_TTL_MS
+    ) {
+      return this.authStatusCache.value;
     }
 
     const binary = this.getBinaryPath();
@@ -161,24 +201,39 @@ export class CursorAdapter implements IIDEAdapter {
     }
 
     try {
-      const { stdout, stderr } = await execFileAsync(binary, ['agent', 'status'], { timeout: 8000 });
+      const { stdout, stderr } = await execFileAsync(binary, ['agent', 'status'], {
+        timeout: 8000,
+        env: buildCleanCliEnv()
+      });
       const output = (stdout + ' ' + stderr).trim();
       if (output.includes('Not logged in') || output.includes('unauthenticated')) {
-        return {
+        const value = {
           authenticated: false,
           reason: 'Cursor agent is not authenticated. Run "cursor agent login" or supply CURSOR_API_KEY in environment/secrets.'
         };
+        this.authStatusCache = { at: Date.now(), value };
+        return value;
       }
-      return { authenticated: true, details: output };
+      const value = { authenticated: true, details: output };
+      this.authStatusCache = { at: Date.now(), value };
+      return value;
     } catch (err: any) {
       const msg = err.message || '';
       if (msg.includes('Not logged in')) {
-        return {
+        const value = {
           authenticated: false,
           reason: 'Cursor agent is not authenticated. Run "cursor agent login" or supply CURSOR_API_KEY in environment/secrets.'
         };
+        this.authStatusCache = { at: Date.now(), value };
+        return value;
       }
-      return { authenticated: false, reason: `Failed to verify Cursor agent auth status: ${err.message}` };
+      const value = {
+        authenticated: false,
+        reason: `Failed to verify Cursor agent auth status: ${err.message}`
+      };
+      // Cache brief negatives too — avoids hammering CLI during parallel npm test / health probes
+      this.authStatusCache = { at: Date.now(), value };
+      return value;
     }
   }
 
@@ -209,7 +264,10 @@ export class CursorAdapter implements IIDEAdapter {
 
     if (binary) {
       try {
-        const { stdout } = await execFileAsync(binary, ['--version'], { timeout: 5000 });
+        const { stdout } = await execFileAsync(binary, ['--version'], {
+          timeout: 5000,
+          env: buildCleanCliEnv()
+        });
         const lines = stdout.trim().split('\n');
         if (lines[0]) {
           versionStr = `${lines[0]} (Cursor CLI)`;
@@ -433,13 +491,14 @@ export class CursorAdapter implements IIDEAdapter {
       // Non-interactive trust for PAMC-managed workspaces (sandbox / mission repos)
       '--trust'
     ];
+    if (task.context?.chatReadOnly) args.push('--mode', 'ask');
+    // Sanitize → Cursor Models only. Default composer-2.5 (Auto bills as API on Pro).
+    const rawModel =
+      typeof task.context?.model === 'string' ? task.context.model.trim() : '';
     let requestedModel =
-      typeof task.context?.model === 'string' &&
-      task.context.model.trim() &&
-      task.context.model.trim() !== 'default' &&
-      task.context.model.trim() !== 'auto'
-        ? task.context.model.trim()
-        : '';
+      sanitizeModelForCursorProvider(rawModel) ||
+      sanitizeModelForCursorProvider(process.env.PAMC_CURSOR_MODEL || 'composer-2.5') ||
+      'composer-2.5';
     const requestedEffort =
       typeof task.context?.reasoningEffort === 'string' &&
       task.context.reasoningEffort.trim() &&
@@ -455,8 +514,18 @@ export class CursorAdapter implements IIDEAdapter {
     if (chatId) {
       args.push('--resume', chatId);
     }
-    if (process.env.CURSOR_API_KEY) {
-      args.push('--api-key', process.env.CURSOR_API_KEY);
+    // Default: login/subscription session (Cursor Models). --api-key forces API /
+    // Other Models billing and hits Spend Limit even when Composer pool remains.
+    const useApiKey = String(process.env.PAMC_CURSOR_USE_API_KEY || '').trim() === '1';
+    if (useApiKey) {
+      const agentId =
+        (typeof task.context?.cursorAgentId === 'string' && task.context.cursorAgentId) ||
+        (typeof task.context?.agentId === 'string' && task.context.agentId) ||
+        null;
+      const keyInfo = resolveCursorApiKey(agentId);
+      if (keyInfo.apiKey) {
+        args.push('--api-key', keyInfo.apiKey);
+      }
     }
     args.push(task.prompt);
 
@@ -515,7 +584,8 @@ export class CursorAdapter implements IIDEAdapter {
       const child = spawn(binary, args, {
         cwd: task.workspacePath,
         detached: true,
-        stdio: ['ignore', 'pipe', 'pipe']
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: buildCleanCliEnv()
       });
       this.runningProcesses.set(executionId, child);
       touchPulse(task.taskId, {
@@ -607,14 +677,20 @@ export class CursorAdapter implements IIDEAdapter {
 
       const filesChanged = listChangedFilesViaGit(task.workspacePath, gitBaseline);
       const chatStamp = chatId ? `\nPAMC_CURSOR_CHAT_ID=${chatId}` : '';
+      const rawOut = stdoutData || stderrData || '';
+      // Keep full stream for usage parsing; expose unwrapped `.result` text to chat/missions
+      const usage = usageFromOutput(rawOut);
+      const visible = unwrapAgentVisibleText(rawOut) || rawOut;
 
       if (this.cancelledExecutions.has(executionId)) {
         endPulse(task.taskId, 'DEAD', 'cancelled');
+        const cancelOut = `${visible || rawOut} [CANCELLED]${chatStamp}`;
         this.executionResults.set(executionId, {
           success: false,
-          output: `${stdoutData || stderrData} [CANCELLED]${chatStamp}`,
+          output: cancelOut,
           filesChanged,
-          status: 'CANCELLED'
+          status: 'CANCELLED',
+          usage: usage || usageFromOutput(cancelOut)
         });
         session.status = 'FAILED';
         return { executionId, sessionId, taskId: task.taskId, status: 'CANCELLED' };
@@ -622,12 +698,14 @@ export class CursorAdapter implements IIDEAdapter {
 
       if (exitCode === 0) {
         endPulse(task.taskId, 'DONE', 'cursor exit 0');
+        const okOut =
+          (visible || rawOut || `Cursor agent task ${task.taskId} finished`) + chatStamp;
         this.executionResults.set(executionId, {
           success: true,
-          output:
-            (stdoutData || stderrData || `Cursor agent task ${task.taskId} finished`) + chatStamp,
+          output: okOut,
           filesChanged,
-          status: 'COMPLETED'
+          status: 'COMPLETED',
+          usage
         });
         session.status = 'ACTIVE';
         return { executionId, sessionId, taskId: task.taskId, status: 'COMPLETED' };
@@ -635,11 +713,13 @@ export class CursorAdapter implements IIDEAdapter {
 
       endPulse(task.taskId, 'DEAD', `cursor exit ${exitCode}`);
       session.status = 'FAILED';
+      const failOut = `Cursor agent process exited with code ${exitCode}: ${visible || stderrData || stdoutData}${chatStamp}`;
       this.executionResults.set(executionId, {
         success: false,
-        output: `Cursor agent process exited with code ${exitCode}: ${stderrData || stdoutData}${chatStamp}`,
+        output: failOut,
         filesChanged,
-        status: 'FAILED'
+        status: 'FAILED',
+        usage: usage || usageFromOutput(failOut)
       });
       return { executionId, sessionId, taskId: task.taskId, status: 'FAILED' };
     } catch (err: any) {
@@ -675,7 +755,13 @@ export class CursorAdapter implements IIDEAdapter {
     yield* this.streamEvents(sessionId);
   }
 
-  async getResult(executionId: string): Promise<{ success: boolean; output: string; filesChanged?: string[]; blockedReason?: string }> {
+  async getResult(executionId: string): Promise<{
+    success: boolean;
+    output: string;
+    filesChanged?: string[];
+    blockedReason?: string;
+    usage?: Record<string, unknown> | null;
+  }> {
     const result = this.executionResults.get(executionId);
     if (!result) {
       return { success: false, output: `No result record found for execution ${executionId}` };

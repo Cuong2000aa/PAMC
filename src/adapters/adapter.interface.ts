@@ -141,7 +141,13 @@ export interface IIDEAdapter {
   /**
    * Retrieve final task output and changed files
    */
-  getResult(executionId: string): Promise<{ success: boolean; output: string; filesChanged?: string[] }>;
+  getResult(executionId: string): Promise<{
+    success: boolean;
+    output: string;
+    filesChanged?: string[];
+    /** Raw usage object from provider when available (Cursor JSON result.usage, etc.) */
+    usage?: Record<string, unknown> | null;
+  }>;
 
   /**
    * Cancels a running task execution

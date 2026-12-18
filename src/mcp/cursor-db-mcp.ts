@@ -1,6 +1,6 @@
 /**
- * PAMC Model Context Protocol (MCP) Database Server for Cursor
- * Exposes PAMC SQLite / PostgreSQL database and task control plane to Cursor IDE via MCP (JSON-RPC 2.0 stdio).
+ * PAMC Model Context Protocol (MCP) Database Server for Grok Build
+ * Exposes PAMC SQLite / PostgreSQL database and task control plane to Grok Build IDE via MCP (JSON-RPC 2.0 stdio).
  * Enforces DatabasePolicyGuard (Decision Q14) and SecretManager masking on all queries.
  */
 
@@ -26,6 +26,12 @@ import { summarizeBrainForUi } from '../brain/anti-brain.js';
 import { DatabasePolicyGuard } from '../security/db-policy.js';
 import { secretManager } from '../security/secret-manager.js';
 import type { Role } from '../security/auth.js';
+import {
+  pamcApproveTaskViaApi,
+  pamcCreateMissionViaApi,
+  type PamcApiFetch
+} from './pamc-api-client.js';
+import { deriveMissionProgress } from '../missions/mission-progress.js';
 
 export interface McpToolDefinition {
   name: string;
@@ -48,6 +54,7 @@ export class CursorDbMcpServer {
   private policyGuard: DatabasePolicyGuard;
   private role: Role = 'operator';
   private environment: 'development' | 'production' = 'development';
+  private apiFetch?: PamcApiFetch;
 
   private static resolveDefaultDbPath(): string {
     if (process.env.PAMC_DB_PATH) {
@@ -70,6 +77,8 @@ export class CursorDbMcpServer {
     db?: IDatabase;
     role?: Role;
     environment?: 'development' | 'production';
+    /** Override fetch for pamc_task_approve (tests / custom transport). */
+    apiFetch?: PamcApiFetch;
   }) {
     if (options?.db) {
       this.db = options.db;
@@ -81,6 +90,7 @@ export class CursorDbMcpServer {
 
     this.role = options?.role || (process.env.PAMC_ROLE as Role) || 'operator';
     this.environment = options?.environment || (process.env.NODE_ENV === 'production' ? 'production' : 'development');
+    this.apiFetch = options?.apiFetch;
 
     this.auditRepo = new AuditRepository(this.db);
     this.taskRepo = new TaskRepository(this.db);
@@ -92,7 +102,7 @@ export class CursorDbMcpServer {
   }
 
   /**
-   * Tool definitions exposed to Cursor IDE
+   * Tool definitions exposed to Grok Build IDE
    */
   getTools(): McpToolDefinition[] {
     return [
@@ -152,7 +162,7 @@ export class CursorDbMcpServer {
       },
       {
         name: 'pamc_task_report_progress',
-        description: 'Record an execution progress log or status transition from Cursor IDE into PAMC database.',
+        description: 'Record an execution progress log or status transition from Grok Build IDE into PAMC database.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -173,6 +183,43 @@ export class CursorDbMcpServer {
         }
       },
       {
+        name: 'pamc_task_list_waiting',
+        description:
+          'List tasks in WAITING_FOR_HUMAN (CEO signoff / REQUIREMENTS_STALE). Use before pamc_task_approve. Optional missionId filter.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            missionId: {
+              type: 'string',
+              description: 'Optional mission UUID to scope the list'
+            },
+            limit: {
+              type: 'number',
+              description: 'Max rows (default 20, max 100)'
+            }
+          }
+        }
+      },
+      {
+        name: 'pamc_task_approve',
+        description:
+          'Human-approve a WAITING_FOR_HUMAN task via PAMC API (same as UI Duyệt): clears REQUIREMENTS_STALE / completes Plan checkpoint and resumes the mission. Requires PAMC server running. Auth: PAMC_TOKEN or login admin.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            taskId: {
+              type: 'string',
+              description: 'Task UUID (from pamc_task_list_waiting or pamc_task_get)'
+            },
+            summary: {
+              type: 'string',
+              description: 'Optional approval note'
+            }
+          },
+          required: ['taskId']
+        }
+      },
+      {
         name: 'pamc_audit_log',
         description: 'Query recent audit log entries to inspect execution history and security actions.',
         inputSchema: {
@@ -188,7 +235,7 @@ export class CursorDbMcpServer {
       {
         name: 'pamc_project_memory_get',
         description:
-          'Read Project Memory from PAMC (shared source understanding). Antigravity plans from this; Cursor should read before updating.',
+          'Read Project Memory from PAMC (shared source understanding). Antigravity plans from this; Grok Build should read before updating.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -212,7 +259,7 @@ export class CursorDbMcpServer {
       {
         name: 'pamc_project_memory_put',
         description:
-          'Cursor writes deep source understanding into PAMC Project Memory (architecture notes, modules, gotchas, do-not-touch). Antigravity will read this for planning — do not skip.',
+          'Grok Build writes deep source understanding into PAMC Project Memory (architecture notes, modules, gotchas, do-not-touch). Antigravity will read this for planning — do not skip.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -264,6 +311,54 @@ export class CursorDbMcpServer {
         }
       },
       {
+        name: 'pamc_mission_create',
+        description:
+          'IDE → PAMC: create a Mission (auto-plan task DAG) and optionally start pipeline (async). Use when user asks to implement/fix/làm đi a multi-step change. Grok Build=brain Plan/Review/Push+MR, Codex=hands Code. Returns missionId + controlPlaneUrl to track progress.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'Short mission title' },
+            description: {
+              type: 'string',
+              description: 'Technical scope: what to change, files/paths, acceptance, constraints'
+            },
+            projectId: { type: 'string', description: 'PAMC project UUID (optional if repoPath set)' },
+            repoPath: {
+              type: 'string',
+              description: 'Absolute workspace path. Mobile siblings: /Users/it/Documents/Mobile_ACFC | .../dominos-app | .../PPApp'
+            },
+            autoRun: {
+              type: 'boolean',
+              description: 'Start pipeline in background (default true). Set false to only create+plan.'
+            },
+            priority: { type: 'string', description: 'LOW|MEDIUM|HIGH|CRITICAL' },
+            riskLevel: { type: 'string', description: 'LOW|MEDIUM|HIGH|CRITICAL' },
+            acceptanceCriteria: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Optional acceptance checklist'
+            }
+          },
+          required: ['title', 'description']
+        }
+      },
+      {
+        name: 'pamc_mission_status',
+        description:
+          'Track PAMC mission progress: mission status + each task (Plan/Code/QA/Review), assigned agent, summary. Use after pamc_mission_create or when user asks what AI is doing.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            missionId: { type: 'string', description: 'Mission UUID' },
+            projectId: {
+              type: 'string',
+              description: 'If set without missionId, return recent missions for project'
+            },
+            limit: { type: 'number', description: 'Max missions when listing by project (default 5)' }
+          }
+        }
+      },
+      {
         name: 'pamc_role_packs_list',
         description:
           'List PAMC department role packs (BA, Dev, QC, Tech Lead) injected into mission phases.',
@@ -284,7 +379,7 @@ export class CursorDbMcpServer {
       {
         name: 'pamc_brain_order',
         description:
-          'Antigravity (brain) issues a directive: WARM_MEMORY | PLAN | IMPLEMENT | VERIFY | REWORK | REVIEW_DELIVER | ESCALATE_HUMAN | COMPLETE. Cursor executes WARM/IMPLEMENT/VERIFY/REWORK.',
+          'Antigravity (brain) issues a directive: WARM_MEMORY | PLAN | IMPLEMENT | VERIFY | REWORK | REVIEW_DELIVER | ESCALATE_HUMAN | COMPLETE. Grok Build executes WARM/IMPLEMENT/VERIFY/REWORK/REVIEW_DELIVER (Push+MR).',
         inputSchema: {
           type: 'object',
           properties: {
@@ -502,8 +597,8 @@ export class CursorDbMcpServer {
           timestamp: Date.now(),
           source: 'AGENT',
           level: 'INFO',
-          message: `[Cursor IDE] ${message}`,
-          metadata: { provider: 'cursor', ide: 'Cursor' }
+          message: `[Grok Build IDE] ${message}`,
+          metadata: { provider: 'cursor', ide: 'Grok Build' }
         });
 
         if (targetStatus && targetStatus !== task.status) {
@@ -515,6 +610,183 @@ export class CursorDbMcpServer {
           taskId,
           currentStatus: targetStatus || task.status,
           message: 'Progress recorded successfully'
+        };
+      }
+
+      case 'pamc_task_list_waiting': {
+        const missionId = args.missionId ? String(args.missionId).trim() : '';
+        const limit = Math.min(
+          100,
+          Math.max(1, typeof args.limit === 'number' ? Math.floor(args.limit) : 20)
+        );
+        const waiting = (
+          missionId && typeof (this.taskRepo as any).listByMission === 'function'
+            ? this.taskRepo.listByMission(missionId)
+            : this.taskRepo.list({ status: 'WAITING_FOR_HUMAN' as any })
+        )
+          .filter((t) => t.status === 'WAITING_FOR_HUMAN')
+          .slice(0, limit);
+
+        return {
+          count: waiting.length,
+          tasks: waiting.map((t) => {
+            const mission = t.missionId ? this.missionRepo.findById(t.missionId) : null;
+            const project = this.projectRepo.findById(t.projectId);
+            return {
+              taskId: t.id,
+              title: t.title,
+              status: t.status,
+              requiredRole: t.requiredRole,
+              missionId: t.missionId,
+              missionTitle: mission?.title || null,
+              missionStatus: mission?.status || null,
+              projectId: t.projectId,
+              projectName: project?.name || null,
+              resolutionSummary: t.resolutionSummary || null,
+              requirementsStale: Boolean(mission?.context?.requirementsStale),
+              updatedAt: t.updatedAt || t.completedAt || t.startedAt || null
+            };
+          })
+        };
+      }
+
+      case 'pamc_task_approve': {
+        const taskId = String(args.taskId || '').trim();
+        if (!taskId) throw new Error('taskId is required');
+        const summary = args.summary ? String(args.summary).trim() : undefined;
+
+        const local = this.taskRepo.findById(taskId);
+        if (local && local.status !== 'WAITING_FOR_HUMAN') {
+          throw new Error(
+            `Task ${taskId} is not WAITING_FOR_HUMAN (current: ${local.status}). Use pamc_task_list_waiting.`
+          );
+        }
+
+        const result = await pamcApproveTaskViaApi(taskId, {
+          summary,
+          fetcher: this.apiFetch
+        });
+
+        this.auditRepo.log('cursor-mcp', 'USER', 'APPROVE_HUMAN_CHECKPOINT', 'tasks', taskId, {
+          summary,
+          via: 'pamc_task_approve',
+          missionResumed: result.missionResumed
+        });
+
+        return {
+          success: true,
+          taskId,
+          missionResumed: result.missionResumed,
+          task: result.task,
+          message: result.missionResumed
+            ? 'Approved — mission resume triggered on PAMC server'
+            : 'Approved'
+        };
+      }
+
+      case 'pamc_mission_create': {
+        const title = String(args.title || '').trim();
+        const description = String(args.description || '').trim();
+        if (!title || !description) throw new Error('title and description are required');
+        const autoRun = args.autoRun !== false && args.autoRun !== 'false';
+        const result = await pamcCreateMissionViaApi({
+          title,
+          description,
+          projectId: args.projectId ? String(args.projectId) : undefined,
+          repoPath: args.repoPath ? String(args.repoPath) : undefined,
+          autoRun,
+          priority: args.priority ? String(args.priority) : undefined,
+          riskLevel: args.riskLevel ? String(args.riskLevel) : undefined,
+          acceptanceCriteria: Array.isArray(args.acceptanceCriteria)
+            ? args.acceptanceCriteria.map((x: unknown) => String(x))
+            : undefined,
+          fetcher: this.apiFetch
+        });
+        this.auditRepo.log('cursor-mcp', 'USER', 'CREATE_MISSION', 'missions', result.mission?.id, {
+          via: 'pamc_mission_create',
+          autoRun,
+          runStarted: result.runStarted,
+          title
+        });
+        return {
+          success: true,
+          missionId: result.mission?.id,
+          missionTitle: result.mission?.title,
+          missionStatus: result.mission?.status,
+          taskCount: Array.isArray(result.tasks) ? result.tasks.length : 0,
+          tasks: (result.tasks || []).map((t: any) => ({
+            id: t.id,
+            title: t.title,
+            status: t.status,
+            requiredRole: t.requiredRole
+          })),
+          runStarted: result.runStarted,
+          controlPlaneUrl: result.controlPlaneUrl,
+          message: result.runStarted
+            ? 'Mission created + pipeline started. Theo dõi trên PAMC (missions / timeline).'
+            : 'Mission created (not started). Open PAMC or call run manually.'
+        };
+      }
+
+      case 'pamc_mission_status': {
+        const missionId = String(args.missionId || '').trim();
+        const projectId = String(args.projectId || '').trim();
+        if (missionId) {
+          const mission = this.missionRepo.findById(missionId);
+          if (!mission) throw new Error(`Mission ${missionId} not found`);
+          const tasks = this.taskRepo.listByMission(missionId);
+          const progress = deriveMissionProgress(mission, tasks);
+          return {
+            mission: {
+              id: mission.id,
+              title: mission.title,
+              status: mission.status,
+              effectiveStatus: progress.effectiveStatus,
+              statusDrift: progress.statusDrift,
+              projectId: mission.projectId,
+              updatedAt: mission.updatedAt
+            },
+            progress,
+            tasks: tasks.map((t) => ({
+              id: t.id,
+              title: t.title,
+              status: t.status,
+              assignedAgentId: t.assignedAgentId,
+              requiredRole: t.requiredRole,
+              resolutionSummary: (t.resolutionSummary || '').slice(0, 240),
+              filesAffected: t.filesAffected || []
+            })),
+            waitingForHuman: tasks.filter((t) => t.status === 'WAITING_FOR_HUMAN').map((t) => t.id),
+            controlPlaneUrl: `http://${process.env.PAMC_HOST || '127.0.0.1'}:${process.env.PAMC_PORT || '3000'}/#missions`
+          };
+        }
+        if (!projectId) throw new Error('missionId or projectId is required');
+        const limit = Math.min(20, Math.max(1, Number(args.limit) || 5));
+        const missions = this.missionRepo
+          .list({ projectId })
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+          .slice(0, limit);
+        return {
+          projectId,
+          missions: missions.map((m) => {
+            const tasks = this.taskRepo.listByMission(m.id);
+            return {
+              id: m.id,
+              title: m.title,
+              status: m.status,
+              updatedAt: m.updatedAt,
+              taskSummary: {
+                total: tasks.length,
+                running: tasks.filter((t) => t.status === 'RUNNING').length,
+                done: tasks.filter((t) =>
+                  t.status === 'DELIVERED' || t.status === 'DONE' || t.status === 'APPROVED' ||
+                  t.status === 'COMMITTING' || t.status === 'PUSHING' || t.status === 'VERIFIED'
+                ).length,
+                failed: tasks.filter((t) => t.status === 'FAILED').length,
+                waiting: tasks.filter((t) => t.status === 'WAITING_FOR_HUMAN').length
+              }
+            };
+          })
         };
       }
 
@@ -579,7 +851,7 @@ export class CursorDbMcpServer {
         return {
           packs: listRolePackSummaries(),
           staffing:
-            'Brain = Antigravity (Chief of Staff); Cursor = Dev + QC + warm Memory; PAMC = bus'
+            'Brain = Grok Build (Plan/Review/Memory/Push+MR); Codex = Hands; PAMC = bus'
         };
       }
 

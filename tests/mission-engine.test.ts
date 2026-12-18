@@ -238,7 +238,8 @@ describe('PAMC Mission Management, Technical Planning & Review Engine Suite', ()
       diffContent: '+ const pool = 10;'
     });
 
-    assert.equal(cleanReview.approved, true);
-    assert.equal(cleanReview.verdict, 'APPROVED');
+    assert.equal(cleanReview.approved, false);
+    assert.equal(cleanReview.verdict, 'WAITING_FOR_HUMAN');
+    assert.ok(cleanReview.reasons.some(reason => reason.includes('Connection pool stable')));
   });
 });

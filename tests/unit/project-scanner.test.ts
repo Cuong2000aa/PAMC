@@ -30,13 +30,25 @@ describe('Unit Test: Project Scanner & Cursor Rules/Skills Loader', () => {
       '---\nname: db-check\ndescription: Inspect PostgreSQL tables via DBeaver\n---\nInstructions...'
     );
 
-    // Project 2: Monorepo / Workspace app (like Mobile_ACFC -> dominos-app, PPApp)
+    // Project 2: Nested workspace fixture (generic monorepo still supported by scanner)
     const projB = path.join(rootDir, 'beta-mobile');
     fs.mkdirSync(projB, { recursive: true });
     fs.writeFileSync(path.join(projB, 'pubspec.yaml'), 'name: beta_mobile\n');
     fs.writeFileSync(path.join(projB, 'beta.code-workspace'), '{"folders":[{"path":"."}]}');
     fs.mkdirSync(path.join(projB, 'PPApp'), { recursive: true });
     fs.writeFileSync(path.join(projB, 'PPApp', 'package.json'), '{"name":"pp-app"}');
+
+    // Sibling mobile apps (canonical layout after split from Mobile_ACFC)
+    for (const sibling of [
+      { name: 'Mobile_ACFC', manifest: 'pubspec.yaml', body: 'name: acfc\n' },
+      { name: 'dominos-app', manifest: 'pubspec.yaml', body: 'name: domino_mobile\n' },
+      { name: 'PPApp', manifest: 'package.json', body: '{"name":"vfbspopeyesapp"}' }
+    ]) {
+      const dir = path.join(rootDir, sibling.name);
+      fs.mkdirSync(path.join(dir, '.git'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      fs.writeFileSync(path.join(dir, sibling.manifest), sibling.body);
+    }
 
     // Project 3: Umbrella multi-repo folder (like Delivery -> Common, Logistics)
     const delivery = path.join(rootDir, 'Delivery');
@@ -56,7 +68,7 @@ describe('Unit Test: Project Scanner & Cursor Rules/Skills Loader', () => {
 
   it('scans workspace folder and detects projects, umbrella groups, sub-apps, rules, and skills', () => {
     const projects = scanProjectsDirectory(rootDir);
-    assert.equal(projects.length, 3);
+    assert.equal(projects.length, 6);
 
     const alpha = projects.find((p) => p.name === 'alpha-api');
     assert.ok(alpha);
@@ -74,6 +86,20 @@ describe('Unit Test: Project Scanner & Cursor Rules/Skills Loader', () => {
     assert.ok(beta.stacks.includes('Workspace'));
     assert.equal(beta.subProjects.length, 2);
     assert.deepEqual(beta.subProjects.map((s) => s.name), ['beta-mobile', 'PPApp']);
+
+    // Sibling split: each app is its own top-level project (no nesting under Mobile_ACFC)
+    const acfc = projects.find((p) => p.name === 'Mobile_ACFC');
+    const domino = projects.find((p) => p.name === 'dominos-app');
+    const popeyes = projects.find((p) => p.name === 'PPApp');
+    assert.ok(acfc);
+    assert.ok(domino);
+    assert.ok(popeyes);
+    assert.equal(acfc.subProjects.length, 0);
+    assert.equal(domino.subProjects.length, 0);
+    assert.equal(popeyes.subProjects.length, 0);
+    assert.ok(acfc.stacks.includes('Flutter/Dart'));
+    assert.ok(domino.stacks.includes('Flutter/Dart'));
+    assert.ok(popeyes.stacks.includes('Node.js'));
 
     const delivery = projects.find((p) => p.name === 'Delivery');
     assert.ok(delivery);
@@ -122,11 +148,11 @@ describe('Unit Test: Project Scanner & Cursor Rules/Skills Loader', () => {
     assert.ok(acfcCtx.promptBlock.includes('1.0.80+462'));
     assert.ok(acfcCtx.promptBlock.includes('Payoo'));
 
-    const dominoCtx = loadProjectConventions('/Users/it/Documents/Mobile_ACFC/dominos-app');
+    const dominoCtx = loadProjectConventions('/Users/it/Documents/dominos-app');
     assert.ok(dominoCtx.promptBlock.includes('PolicyConsentBox'));
     assert.ok(!dominoCtx.promptBlock.includes('Payoo'));
 
-    const popeyesCtx = loadProjectConventions('/Users/it/Documents/Mobile_ACFC/PPApp');
+    const popeyesCtx = loadProjectConventions('/Users/it/Documents/PPApp');
     assert.ok(popeyesCtx.promptBlock.includes('/auth/deactivate'));
     assert.ok(!popeyesCtx.promptBlock.includes('PolicyConsentBox'));
   });

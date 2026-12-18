@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import type { Project } from '../core/types.js';
+import { getDefaultCursorGlobalDbPath } from '../memory/cursor-desktop-composer-sync.js';
 
 export interface DiscoveredIdeSession {
   sessionId: string;
@@ -21,18 +22,6 @@ export interface DiscoveredIdeSession {
   matchedProjectId: string | null;
   matchedProjectName: string | null;
   alreadyImported?: boolean;
-}
-
-function getDefaultCursorGlobalDbPath(): string {
-  if (process.platform === 'win32') {
-    const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-    return path.join(appData, 'Cursor', 'User', 'globalStorage', 'state.vscdb');
-  }
-  if (process.platform === 'linux') {
-    const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-    return path.join(xdgConfig, 'Cursor', 'User', 'globalStorage', 'state.vscdb');
-  }
-  return path.join(os.homedir(), 'Library', 'Application Support', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
 }
 
 export class IdeSessionWatcher {

@@ -227,7 +227,7 @@ describe('[MOCKED_ORCHESTRATION] PAMC Master Multi-Agent Orchestration Scenario'
       modifiedFiles: delta.created.concat(delta.modified),
       diffContent: '+export const authenticated = true;'
     });
-    assert.equal(reviewDecision.approved, true);
+    assert.equal(reviewDecision.approved, task1.acceptanceCriteria.length === 0);
 
     // Transition to VERIFIED and DONE
     lifecycle.transitionTask(task1.id, 'VERIFIED', project, { actorId: 'admin-auditor', humanApproved: true });

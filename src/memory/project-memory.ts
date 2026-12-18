@@ -65,6 +65,17 @@ export interface ProjectMemory {
   antigravityConversationsByPath?: Record<string, string>;
   /** Bounded Graphify code map digest from graphify-out/GRAPH_REPORT.md when present */
   graphifyDigest?: string;
+  /** Last time IDE Cursor/Codex extension chats were synced into architectureNotes */
+  ideContextSyncedAt?: number | null;
+  /** Bound Codex extension / CLI session id for realtime resume */
+  codexSessionId?: string | null;
+  /** Bound Cursor Desktop Composer thread (≠ CLI cursorChatId) */
+  cursorDesktopComposerId?: string | null;
+  cursorDesktopComposerName?: string | null;
+  cursorDesktopSync?: {
+    lastBubbleId?: string;
+    seenBridgeKeys?: string[];
+  };
 }
 
 export function emptyProjectMemory(repoPath: string): ProjectMemory {
@@ -396,4 +407,219 @@ export function getProjectMemory(project: Project): ProjectMemory {
     return emptyProjectMemory(project.repoPath);
   }
   return { ...emptyProjectMemory(project.repoPath), ...(raw as ProjectMemory) };
+}
+
+const MAX_NOTE = 2500;
+const MAX_LIST_ITEM = 240;
+const MAX_GOTCHAS_PER_SHARE = 8;
+const MAX_KEYS_PER_SHARE = 10;
+
+function asStringList(v: unknown, max: number): string[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .map((x) => String(x || '').trim())
+    .filter((s) => s.length >= 8 && s.length <= MAX_LIST_ITEM)
+    .slice(0, max);
+}
+
+function asKeyFiles(v: unknown): ProjectMemoryKeyFile[] {
+  if (!Array.isArray(v)) return [];
+  const out: ProjectMemoryKeyFile[] = [];
+  for (const item of v.slice(0, MAX_KEYS_PER_SHARE)) {
+    if (!item || typeof item !== 'object') continue;
+    const pathStr = String((item as { path?: unknown }).path || '').trim();
+    const why = String((item as { why?: unknown }).why || 'Noted by agent').trim().slice(0, MAX_LIST_ITEM);
+    if (!pathStr || pathStr.length > 200) continue;
+    if (!/^[\w./@+-]+$/.test(pathStr) && !pathStr.includes('/')) continue;
+    out.push({ path: pathStr, why: why || 'Noted by agent' });
+  }
+  return out;
+}
+
+function asGlossary(v: unknown): ProjectMemoryGlossaryEntry[] {
+  if (!Array.isArray(v)) return [];
+  const out: ProjectMemoryGlossaryEntry[] = [];
+  for (const item of v.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue;
+    const term = String((item as { term?: unknown }).term || '').trim().slice(0, 80);
+    const meaning = String((item as { meaning?: unknown }).meaning || '').trim().slice(0, MAX_LIST_ITEM);
+    if (term.length < 2 || meaning.length < 4) continue;
+    out.push({ term, meaning });
+  }
+  return out;
+}
+
+function asModules(v: unknown): ProjectMemoryModule[] {
+  if (!Array.isArray(v)) return [];
+  const out: ProjectMemoryModule[] = [];
+  for (const item of v.slice(0, 20)) {
+    if (!item || typeof item !== 'object') continue;
+    const p = String((item as { path?: unknown }).path || '').trim().slice(0, 120);
+    const role = String((item as { role?: unknown }).role || 'module').trim().slice(0, 40);
+    const notes = String((item as { notes?: unknown }).notes || '').trim().slice(0, MAX_LIST_ITEM);
+    if (!p) continue;
+    out.push({ path: p.endsWith('/') ? p : `${p}/`, role: role || 'module', notes: notes || undefined });
+  }
+  return out;
+}
+
+/**
+ * Build a ProjectMemoryPatch from an explicit ```pamc-memory``` JSON object.
+ * Returns null when nothing durable is present.
+ */
+export function memoryPatchFromPamcBlock(
+  block: Record<string, unknown> | null | undefined,
+  updatedBy: string
+): ProjectMemoryPatch | null {
+  if (!block || typeof block !== 'object') return null;
+  const patch: ProjectMemoryPatch = { merge: true, updatedBy, warmAgentId: updatedBy };
+
+  const summary = String(block.summary || '').trim();
+  if (summary.length >= 20) patch.summary = summary.slice(0, MAX_NOTE);
+
+  const arch = String(block.architectureNotes || block.architecture || '').trim();
+  if (arch.length >= 40) patch.architectureNotes = arch.slice(0, MAX_NOTE);
+
+  const gotchas = asStringList(block.gotchas, MAX_GOTCHAS_PER_SHARE);
+  if (gotchas.length) patch.gotchas = gotchas;
+
+  const doNotTouch = asStringList(block.doNotTouch ?? block.do_not_touch, MAX_GOTCHAS_PER_SHARE);
+  if (doNotTouch.length) patch.doNotTouch = doNotTouch;
+
+  const keyFiles = asKeyFiles(block.keyFiles ?? block.key_files);
+  if (keyFiles.length) patch.keyFiles = keyFiles;
+
+  const glossary = asGlossary(block.glossary);
+  if (glossary.length) patch.glossary = glossary;
+
+  const moduleMap = asModules(block.moduleMap ?? block.modules);
+  if (moduleMap.length) patch.moduleMap = moduleMap;
+
+  const has =
+    patch.summary ||
+    patch.architectureNotes ||
+    (patch.gotchas && patch.gotchas.length) ||
+    (patch.doNotTouch && patch.doNotTouch.length) ||
+    (patch.keyFiles && patch.keyFiles.length) ||
+    (patch.glossary && patch.glossary.length) ||
+    (patch.moduleMap && patch.moduleMap.length);
+  return has ? patch : null;
+}
+
+/**
+ * Conservative heuristic: only bullet lines under Gotcha / Do not touch / Key file headings.
+ * Avoids polluting memory from casual chat.
+ */
+export function memoryPatchFromHeuristicText(
+  raw: string | null | undefined,
+  updatedBy: string
+): ProjectMemoryPatch | null {
+  const text = String(raw || '');
+  if (text.length < 80) return null;
+
+  const gotchas: string[] = [];
+  const doNotTouch: string[] = [];
+  const keyFiles: ProjectMemoryKeyFile[] = [];
+
+  const lines = text.split(/\r?\n/);
+  let mode: 'none' | 'gotcha' | 'dnt' | 'key' = 'none';
+  for (const line of lines) {
+    const t = line.trim();
+    if (/^#{1,3}\s*(gotcha|cảnh báo|lưu ý quan trọng)/i.test(t) || /^\*\*?gotcha/i.test(t)) {
+      mode = 'gotcha';
+      continue;
+    }
+    if (/^#{1,3}\s*(do not touch|không đụng|cấm sửa)/i.test(t)) {
+      mode = 'dnt';
+      continue;
+    }
+    if (/^#{1,3}\s*(key files?|file quan trọng)/i.test(t)) {
+      mode = 'key';
+      continue;
+    }
+    if (/^#{1,3}\s+/.test(t)) {
+      mode = 'none';
+      continue;
+    }
+    const bullet = t.match(/^[-*•]\s+(.+)$/);
+    if (!bullet || mode === 'none') continue;
+    const body = bullet[1].trim().slice(0, MAX_LIST_ITEM);
+    if (body.length < 8) continue;
+    if (mode === 'gotcha' && gotchas.length < MAX_GOTCHAS_PER_SHARE) gotchas.push(body);
+    if (mode === 'dnt' && doNotTouch.length < MAX_GOTCHAS_PER_SHARE) doNotTouch.push(body);
+    if (mode === 'key' && keyFiles.length < MAX_KEYS_PER_SHARE) {
+      const pathMatch = body.match(/`([^`]+)`/) || body.match(/([\w./-]+\.[a-zA-Z0-9]{1,8})/);
+      if (pathMatch?.[1]) {
+        keyFiles.push({
+          path: pathMatch[1].slice(0, 200),
+          why: body.replace(/`[^`]+`/, '').trim().slice(0, MAX_LIST_ITEM) || 'Noted by agent'
+        });
+      }
+    }
+  }
+
+  if (!gotchas.length && !doNotTouch.length && !keyFiles.length) return null;
+  const patch: ProjectMemoryPatch = { merge: true, updatedBy, warmAgentId: updatedBy };
+  if (gotchas.length) patch.gotchas = gotchas;
+  if (doNotTouch.length) patch.doNotTouch = doNotTouch;
+  if (keyFiles.length) patch.keyFiles = keyFiles;
+  return patch;
+}
+
+export interface ShareAgentMemoryResult {
+  shared: boolean;
+  source: 'pamc-memory' | 'heuristic' | 'none';
+  memory: ProjectMemory;
+  versionBefore: number;
+  versionAfter: number;
+}
+
+/**
+ * Merge agent insights into Project Memory (Cursor preferred; any agent can share).
+ * Prefers explicit ```pamc-memory```; falls back to conservative heuristics.
+ */
+export function shareAgentInsightsIntoMemory(params: {
+  current: ProjectMemory;
+  repoPath: string;
+  agentText: string;
+  agentId: string;
+  /** Pre-parsed pamc-memory JSON if already extracted */
+  pamcBlock?: Record<string, unknown> | null;
+}): ShareAgentMemoryResult {
+  const updatedBy = params.agentId || 'agent';
+  const fromBlock = memoryPatchFromPamcBlock(params.pamcBlock ?? null, updatedBy);
+  const patch =
+    fromBlock ||
+    memoryPatchFromHeuristicText(params.agentText, updatedBy);
+
+  if (!patch) {
+    return {
+      shared: false,
+      source: 'none',
+      memory: params.current,
+      versionBefore: params.current.version,
+      versionAfter: params.current.version
+    };
+  }
+
+  const next = applyCursorMemoryWarm(params.current, patch, params.repoPath);
+  return {
+    shared: true,
+    source: fromBlock ? 'pamc-memory' : 'heuristic',
+    memory: next,
+    versionBefore: params.current.version,
+    versionAfter: next.version
+  };
+}
+
+/** Prompt fragment: teach every agent to emit durable source notes into PAMC. */
+export function formatMemoryShareProtocolForPrompt(): string {
+  return [
+    '## Project Memory share protocol (PAMC)',
+    'Khi bạn học được hiểu biết BỀN về source (architecture, gotcha, file cấm đụng, glossary) — không chỉ trả lời chat — hãy thêm ĐÚNG 1 block JSON ở cuối:',
+    '```pamc-memory',
+    '{"architectureNotes":"<ngắn, bền>","gotchas":["..."],"doNotTouch":["..."],"keyFiles":[{"path":"lib/...","why":"..."}],"glossary":[{"term":"...","meaning":"..."}]}',
+    '```',
+    'Chỉ ghi facts bền vững của repo. Không dump toàn bộ plan/mission. Cursor = não (ưu tiên warm); Codex = tay (share sau khi code); Anti optional.'
+  ].join('\n');
 }

@@ -13,7 +13,30 @@ import type { Agent, Project } from './core/types.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+/** Load .env key=value pairs into process.env without overriding existing env vars. */
+function loadDotEnv(envPath: string = path.join(process.cwd(), '.env')): void {
+  if (process.env.NODE_ENV === 'test' || !fs.existsSync(envPath)) return;
+  try {
+    const raw = fs.readFileSync(envPath, 'utf8');
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let val = trimmed.slice(eq + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (key && !(key in process.env)) {
+        process.env[key] = val;
+      }
+    }
+  } catch {}
+}
+
 export async function bootstrapServer(customDbPath?: string, customPort?: number) {
+  loadDotEnv();
   const port = customPort ?? parseInt(process.env.PAMC_PORT || '3000', 10);
   const host = process.env.PAMC_HOST || '127.0.0.1';
   const dbPath = customDbPath ?? process.env.PAMC_DB_PATH ?? path.join(process.cwd(), 'data', 'pamc.db');
@@ -62,7 +85,7 @@ export async function bootstrapServer(customDbPath?: string, customPort?: number
     });
   }
 
-  // 5. Upsert IT Department fleet (Antigravity = Architecture bay, Cursor = Engineering bay)
+  // 5. Upsert IT Department fleet (Grok Build = Brain, Codex = Hands; Anti/Claude OFFLINE)
   // Claude seat stays OFFLINE until installed — 2-bot staffing model.
   {
     const now = Date.now();
@@ -74,10 +97,11 @@ export async function bootstrapServer(customDbPath?: string, customPort?: number
       return { status: fallback, currentTaskId: null };
     };
 
-    const antiBusy = preserveBusy('agent-antigravity', 'IDLE');
+    // Antigravity kept for schema/UI compatibility but OFFLINE (not in active fleet) — same as Claude.
+    // Active scoring fleet: Grok Build (brain, provider id cursor) + Codex (hands). Hard-gates drop OFFLINE from PAGBR.
     server.agentRepo.register({
       id: 'agent-antigravity',
-      name: 'Antigravity',
+      name: 'Antigravity — (OFFLINE / không dùng)',
       provider: 'antigravity',
       runtime: 'acp',
       ideAssociation: 'antigravity',
@@ -92,42 +116,88 @@ export async function bootstrapServer(customDbPath?: string, customPort?: number
         'CODE_REVIEW',
         'BRAIN_CHIEF_OF_STAFF'
       ],
-      status: antiBusy.status,
+      status: 'OFFLINE',
       permissionPolicy: 'READ_WRITE_ALLOWED',
       lastHeartbeat: now,
-      currentTaskId: antiBusy.currentTaskId
+      currentTaskId: null
     });
 
-    const cursorBusy = preserveBusy('agent-cursor', 'IDLE');
+    const cursorSpecs = [
+      'REACT',
+      'NEXTJS',
+      'TYPESCRIPT',
+      'NODEJS',
+      'FLUTTER',
+      'SQL',
+      'POSTGRESQL',
+      'ORACLE',
+      'MONGODB',
+      'REDIS',
+      'DOTNET'
+    ] as const;
+    const cursorCaps = [
+      'MCP_SERVER',
+      'WORKSPACE_ACCESS',
+      'TOOL_CALLS',
+      'DBEAVER_DB_ACCESS',
+      'DATABASE_INSPECTION',
+      'SQL_QUERY',
+      'QA_EXECUTION',
+      'MOBILE_DEV'
+    ] as const;
+
+    // Grok Build Duo seats: schema only — always OFFLINE + hidden from UI/API list.
+    // Active fleet is Grok Build (brain) + Codex (hands). Provider id remains `cursor`.
     server.agentRepo.register({
-      id: 'agent-cursor',
-      name: 'Cursor',
+      id: 'agent-cursor-1',
+      name: 'Grok Build 1 — (hidden / OFFLINE)',
+      provider: 'cursor',
+      runtime: 'mcp',
+      ideAssociation: 'cursor',
+      role: 'ARCHITECT',
+      specializations: [...cursorSpecs, 'SYSTEMS'],
+      capabilities: [
+        ...cursorCaps,
+        'TECH_LEAD',
+        'CODE_REVIEW',
+        'BRAIN_CHIEF_OF_STAFF'
+      ],
+      status: 'OFFLINE',
+      permissionPolicy: 'READ_WRITE_ALLOWED',
+      lastHeartbeat: now,
+      currentTaskId: null
+    });
+    server.agentRepo.register({
+      id: 'agent-cursor-2',
+      name: 'Grok Build 2 — (hidden / OFFLINE)',
       provider: 'cursor',
       runtime: 'mcp',
       ideAssociation: 'cursor',
       role: 'SOFTWARE_ENGINEER',
-      specializations: [
-        'REACT',
-        'NEXTJS',
-        'TYPESCRIPT',
-        'NODEJS',
-        'FLUTTER',
-        'SQL',
-        'POSTGRESQL',
-        'ORACLE',
-        'MONGODB',
-        'REDIS',
-        'DOTNET'
-      ],
+      specializations: [...cursorSpecs],
+      capabilities: [...cursorCaps],
+      status: 'OFFLINE',
+      permissionPolicy: 'READ_WRITE_ALLOWED',
+      lastHeartbeat: now,
+      currentTaskId: null
+    });
+    console.log('[PAMC] Grok Build Duo seats: hidden (OFFLINE) — fleet = Grok Build Brain + Codex Hands');
+
+    // Grok Build = fleet brain (plan/review/Memory/Push+MR). Code hands prefer Codex via soft bias.
+    const cursorBusy = preserveBusy('agent-cursor', 'IDLE');
+    server.agentRepo.register({
+      id: 'agent-cursor',
+      name: 'Grok Build (Brain)',
+      provider: 'cursor',
+      runtime: 'mcp',
+      ideAssociation: 'cursor',
+      role: 'ARCHITECT',
+      specializations: [...cursorSpecs, 'SYSTEMS'],
       capabilities: [
-        'MCP_SERVER',
-        'WORKSPACE_ACCESS',
-        'TOOL_CALLS',
-        'DBEAVER_DB_ACCESS',
-        'DATABASE_INSPECTION',
-        'SQL_QUERY',
-        'QA_EXECUTION',
-        'MOBILE_DEV'
+        ...cursorCaps,
+        'TECH_LEAD',
+        'CODE_REVIEW',
+        'BRAIN_CHIEF_OF_STAFF'
       ],
       status: cursorBusy.status,
       permissionPolicy: 'READ_WRITE_ALLOWED',
@@ -150,6 +220,38 @@ export async function bootstrapServer(customDbPath?: string, customPort?: number
       lastHeartbeat: now,
       currentTaskId: null
     });
+
+    // OpenAI Codex CLI (ChatGPT Plus/Pro sign-in via `codex login`)
+    let codexOnline = false;
+    try {
+      const codexAdapter = server.adapterRegistry.getByProvider('codex') as
+        | { connect?: () => Promise<{ connected: boolean }> }
+        | undefined;
+      const conn = await codexAdapter?.connect?.();
+      codexOnline = Boolean(conn?.connected);
+    } catch {
+      codexOnline = false;
+    }
+    const codexBusy = preserveBusy('agent-codex', codexOnline ? 'IDLE' : 'OFFLINE');
+    server.agentRepo.register({
+      id: 'agent-codex',
+      name: codexOnline ? 'Codex (Hands)' : 'Codex — (Chưa login / OFFLINE)',
+      provider: 'codex',
+      runtime: 'cli',
+      ideAssociation: 'codex',
+      role: 'SOFTWARE_ENGINEER',
+      specializations: [...cursorSpecs],
+      capabilities: [...cursorCaps, 'CLI_PROCESS', 'TERMINAL_STREAM'],
+      status: codexOnline ? codexBusy.status : 'OFFLINE',
+      permissionPolicy: 'READ_WRITE_ALLOWED',
+      lastHeartbeat: now,
+      currentTaskId: codexOnline ? codexBusy.currentTaskId : null
+    });
+    console.log(
+      codexOnline
+        ? '[PAMC] Fleet: Grok Build=Brain, Codex=Hands (ON)'
+        : '[PAMC] Fleet: Grok Build=Brain; Codex OFF — run `codex login`'
+    );
   }
 
   // 6. Resume any running workflows persisted across restarts (Decision Q12, Q13)
@@ -183,9 +285,10 @@ if (isMain) {
       console.log(`║  Static Web Assets:   ${(staticDir || 'embedded').padEnd(46)} ║`);
       console.log('╠══════════════════════════════════════════════════════════════════════╣');
       console.log('║  Connected IDE Integrations:                                         ║');
-      console.log('║    • Cursor:        Native MCP Server + Workspace Sync               ║');
-      console.log('║    • Antigravity:   Native ACP Protocol Stream (Active)              ║');
-      console.log('║    • Claude Code:   CLI Process Subsystem                            ║');
+      console.log('║    • Grok Build:    Brain (plan/Memory/Push+MR) — MCP + CLI          ║');
+      console.log('║    • Codex CLI:     Hands (code/QA) — ChatGPT Plus/Pro               ║');
+      console.log('║    • Antigravity:   OFFLINE (schema only, không chấm điểm)           ║');
+      console.log('║    • Claude Code:   OFFLINE                                           ║');
       console.log('╚══════════════════════════════════════════════════════════════════════╝');
       console.log('PAMC is ready and listening for agent operations.');
 

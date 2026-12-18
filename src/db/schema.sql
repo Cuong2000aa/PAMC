@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS quality_checks (
     project_id TEXT NOT NULL,
     commit_sha TEXT NOT NULL,
     check_type TEXT NOT NULL,
+    criterion TEXT,
     status TEXT NOT NULL,
     command TEXT,
     exit_code INTEGER NOT NULL,
@@ -329,5 +330,45 @@ CREATE TABLE IF NOT EXISTS workflow_checkpoints (
     created_at INTEGER NOT NULL,
     FOREIGN KEY(mission_id) REFERENCES missions(id) ON DELETE CASCADE
 );
+
+-- ==========================================
+-- Phase SI-1: Skill Registry & Instrumentation
+-- ==========================================
+CREATE TABLE IF NOT EXISTS skill_registry (
+    skill_id TEXT PRIMARY KEY,
+    version TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    description TEXT NOT NULL,
+    supported_roles_json TEXT NOT NULL DEFAULT '[]',
+    specializations_json TEXT NOT NULL DEFAULT '[]',
+    supported_task_types_json TEXT NOT NULL DEFAULT '[]',
+    required_capabilities_json TEXT NOT NULL DEFAULT '[]',
+    risk_constraints_json TEXT NOT NULL DEFAULT '[]',
+    dependencies_json TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS skill_executions (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    mission_id TEXT,
+    attempt_no INTEGER NOT NULL DEFAULT 1,
+    agent_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    config_fingerprint TEXT NOT NULL,
+    task_context_json TEXT NOT NULL DEFAULT '{}',
+    skill_ids_json TEXT NOT NULL DEFAULT '[]',
+    skill_versions_json TEXT NOT NULL DEFAULT '{}',
+    skill_hashes_json TEXT NOT NULL DEFAULT '{}',
+    selection_rationale TEXT NOT NULL DEFAULT '',
+    execution_outcome TEXT NOT NULL DEFAULT 'RUNNING',
+    created_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_se_task ON skill_executions(task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_se_agent ON skill_executions(agent_id, model_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_wc_mission ON workflow_checkpoints(mission_id, superstep_index DESC);

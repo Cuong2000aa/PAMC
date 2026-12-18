@@ -94,6 +94,45 @@ export class ProjectRepository {
     return this.findById(projectId);
   }
 
+  /**
+   * Update project metadata (paths, branches, sub-modules). Used when repos move
+   * (e.g. Mobile_ACFC monorepo → sibling Mobile_ACFC / dominos-app / PPApp).
+   */
+  updateMeta(
+    projectId: string,
+    patch: Partial<Pick<Project, 'name' | 'description' | 'repoPath' | 'defaultBranch' | 'subProjects' | 'qualityPolicy'>>
+  ): Project | undefined {
+    const existing = this.findById(projectId);
+    if (!existing) return undefined;
+    const now = Date.now();
+    const next: Project = {
+      ...existing,
+      name: patch.name ?? existing.name,
+      description: patch.description ?? existing.description,
+      repoPath: patch.repoPath ?? existing.repoPath,
+      defaultBranch: patch.defaultBranch ?? existing.defaultBranch,
+      subProjects: patch.subProjects !== undefined ? patch.subProjects : existing.subProjects,
+      qualityPolicy: patch.qualityPolicy ?? existing.qualityPolicy,
+      updatedAt: now
+    };
+    this.db.prepare(`
+      UPDATE projects SET
+        name = ?, description = ?, repo_path = ?, default_branch = ?,
+        quality_policy = ?, sub_projects = ?, updated_at = ?
+      WHERE id = ?;
+    `).run(
+      next.name,
+      next.description,
+      next.repoPath,
+      next.defaultBranch,
+      JSON.stringify(next.qualityPolicy),
+      JSON.stringify(next.subProjects || []),
+      next.updatedAt,
+      projectId
+    );
+    return this.findById(projectId);
+  }
+
   private mapRowToProject(row: Record<string, unknown>): Project {
     let projectMemory: ProjectMemory | null = null;
     try {
@@ -305,6 +344,15 @@ export class TaskRepository {
     if (updates.completedAt !== undefined) { sql += ', completed_at = ?'; params.push(updates.completedAt); }
     if (updates.tokensUsed !== undefined) { sql += ', tokens_used = ?'; params.push(updates.tokensUsed); }
     if (updates.costUsd !== undefined) { sql += ', cost_usd = ?'; params.push(updates.costUsd); }
+    if (updates.costApiUsd !== undefined) { sql += ', cost_api_usd = ?'; params.push(updates.costApiUsd); }
+    if (updates.costSubscriptionUsd !== undefined) {
+      sql += ', cost_subscription_usd = ?';
+      params.push(updates.costSubscriptionUsd);
+    }
+    if (updates.usageTelemetry !== undefined) {
+      sql += ', usage_telemetry = ?';
+      params.push(updates.usageTelemetry);
+    }
     sql += ' WHERE id = ?;';
     params.push(taskId);
     const result = this.db.prepare(sql).run(...params);
@@ -342,6 +390,11 @@ export class TaskRepository {
     return Number(result.changes);
   }
 
+  deleteByMission(missionId: string): number {
+    const result = this.db.prepare('DELETE FROM tasks WHERE mission_id = ?;').run(missionId);
+    return Number(result.changes);
+  }
+
   listByMission(missionId: string): Task[] {
     const rows = this.db.prepare('SELECT * FROM tasks WHERE mission_id = ? ORDER BY created_at ASC;').all(missionId);
     return rows.map((r) => this.mapRowToTask(r));
@@ -374,6 +427,17 @@ export class TaskRepository {
       completedAt: row.completed_at ? Number(row.completed_at) : null,
       tokensUsed: row.tokens_used !== undefined && row.tokens_used !== null ? Number(row.tokens_used) : 0,
       costUsd: row.cost_usd !== undefined && row.cost_usd !== null ? Number(row.cost_usd) : 0,
+      costApiUsd:
+        row.cost_api_usd !== undefined && row.cost_api_usd !== null
+          ? Number(row.cost_api_usd)
+          : row.cost_usd !== undefined && row.cost_usd !== null
+            ? Number(row.cost_usd)
+            : 0,
+      costSubscriptionUsd:
+        row.cost_subscription_usd !== undefined && row.cost_subscription_usd !== null
+          ? Number(row.cost_subscription_usd)
+          : 0,
+      usageTelemetry: row.usage_telemetry ? String(row.usage_telemetry) : null,
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at)
     };
@@ -441,9 +505,13 @@ export class AgentRepository {
 
   recordHeartbeat(agentId: string, currentTaskId?: string | null): boolean {
     const now = Date.now();
+    // Do not revive intentionally OFFLINE/ERROR agents (Anti/Claude fleet-off).
     const result = this.db.prepare(`
       UPDATE agents
-      SET last_heartbeat = ?, current_task_id = ?, status = 'IDLE', updated_at = ?
+      SET last_heartbeat = ?,
+          current_task_id = ?,
+          status = CASE WHEN status IN ('OFFLINE', 'ERROR') THEN status ELSE 'IDLE' END,
+          updated_at = ?
       WHERE id = ?;
     `).run(now, currentTaskId || null, now, agentId);
 
@@ -667,8 +735,8 @@ export class QualityRepository {
     this.db.prepare(`
       INSERT INTO quality_checks (
         id, task_id, project_id, commit_sha, check_type,
-        status, command, exit_code, output_summary, evidence_path, executed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        status, command, exit_code, output_summary, evidence_path, executed_at, criterion
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
     `).run(
       fullCheck.id,
       fullCheck.taskId,
@@ -680,14 +748,38 @@ export class QualityRepository {
       fullCheck.exitCode,
       fullCheck.outputSummary,
       fullCheck.evidencePath || null,
-      fullCheck.executedAt
+      fullCheck.executedAt,
+      fullCheck.criterion ?? null
     );
 
     return fullCheck;
   }
 
+  beginVerification(taskId: string, projectId: string): QualityCheckResult {
+    return this.db.transaction(() => {
+      this.deleteByTask(taskId);
+      return this.recordCheck({
+        taskId, projectId, commitSha: 'pending', checkType: 'DIFF_INSPECTION',
+        status: 'UNKNOWN', exitCode: -1, outputSummary: 'Verification has not completed.'
+      });
+    });
+  }
+
+  finishVerification(id: string): void {
+    this.db.prepare('DELETE FROM quality_checks WHERE id = ?').run(id);
+  }
+
   deleteByTask(taskId: string): void {
     this.db.prepare('DELETE FROM quality_checks WHERE task_id = ?;').run(taskId);
+  }
+
+  deleteByMissionTasks(taskIds: string[]): number {
+    if (taskIds.length === 0) return 0;
+    let n = 0;
+    for (const id of taskIds) {
+      n += Number(this.db.prepare('DELETE FROM quality_checks WHERE task_id = ?;').run(id).changes);
+    }
+    return n;
   }
 
   listByTask(taskId: string): QualityCheckResult[] {
@@ -698,6 +790,7 @@ export class QualityRepository {
       projectId: String(r.project_id),
       commitSha: String(r.commit_sha),
       checkType: String(r.check_type) as any,
+      criterion: r.criterion == null ? undefined : String(r.criterion),
       status: String(r.status) as any,
       command: r.command ? String(r.command) : undefined,
       exitCode: Number(r.exit_code),
@@ -907,6 +1000,11 @@ export class MissionRepository {
     return result.changes > 0;
   }
 
+  delete(id: string): boolean {
+    const result = this.db.prepare('DELETE FROM missions WHERE id = ?;').run(id);
+    return result.changes > 0;
+  }
+
   updateStatus(id: string, status: MissionStatus, metadata?: { deliveryUrl?: string; prNumber?: number }): boolean {
     const now = Date.now();
     let sql = 'UPDATE missions SET status = ?, updated_at = ?';
@@ -1057,7 +1155,7 @@ export class ChatRepository {
         AND id NOT IN (
           SELECT id FROM chat_messages
           WHERE mission_id = ?
-          ORDER BY created_at DESC
+          ORDER BY created_at DESC, rowid DESC
           LIMIT 200
         );
     `).run(msg.missionId, msg.missionId);
@@ -1077,11 +1175,11 @@ export class ChatRepository {
   listByMission(missionId: string, limit: number = 100): ChatMessage[] {
     const rows = this.db.prepare(`
       SELECT * FROM (
-        SELECT * FROM chat_messages
+        SELECT *, rowid AS sequence FROM chat_messages
         WHERE mission_id = ?
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, rowid DESC
         LIMIT ?
-      ) ORDER BY created_at ASC;
+      ) ORDER BY created_at ASC, sequence ASC;
     `).all(missionId, limit);
 
     return rows.map((r) => ({
@@ -1122,9 +1220,12 @@ export class ProjectChatRepository {
     content: string;
     filesChanged?: string[];
     metadata?: Record<string, unknown>;
+    /** Original IDE timestamp for mirrored turns (default now) */
+    createdAt?: number;
   }): ProjectChatMessage {
     const id = randomUUID();
-    const createdAt = Date.now();
+    const createdAt =
+      typeof msg.createdAt === 'number' && Number.isFinite(msg.createdAt) ? msg.createdAt : Date.now();
     const boundedContent = (msg.content || '').slice(0, 32_000);
     const metadata = msg.metadata || {};
     this.db.prepare(`
@@ -1147,7 +1248,7 @@ export class ProjectChatRepository {
         AND id NOT IN (
           SELECT id FROM project_chat_messages
           WHERE project_id = ?
-          ORDER BY created_at DESC
+          ORDER BY created_at DESC, rowid DESC
           LIMIT 200
         );
     `).run(msg.projectId, msg.projectId);
@@ -1167,11 +1268,11 @@ export class ProjectChatRepository {
   listByProject(projectId: string, limit: number = 100): ProjectChatMessage[] {
     const rows = this.db.prepare(`
       SELECT * FROM (
-        SELECT * FROM project_chat_messages
+        SELECT *, rowid AS sequence FROM project_chat_messages
         WHERE project_id = ?
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, rowid DESC
         LIMIT ?
-      ) ORDER BY created_at ASC;
+      ) ORDER BY created_at ASC, sequence ASC;
     `).all(projectId, limit);
 
     return rows.map((r) => ({

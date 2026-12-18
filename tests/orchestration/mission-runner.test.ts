@@ -70,9 +70,7 @@ describe('[MOCKED_ORCHESTRATION] Autonomous Mission Runner Suite', () => {
 
     // Initialize in-memory SQLite database
     db = new SQLiteDatabase(':memory:');
-    const schemaPath = path.join(process.cwd(), 'src', 'db', 'schema.sql');
-    const schemaSql = fs.readFileSync(schemaPath, 'utf8');
-    db.exec(schemaSql);
+    db.runMigrations();
 
     projectRepo = new ProjectRepository(db);
     taskRepo = new TaskRepository(db);
@@ -156,6 +154,7 @@ describe('[MOCKED_ORCHESTRATION] Autonomous Mission Runner Suite', () => {
       gitBranch: 'mission/autonomous-data-layer'
     });
 
+    const criterion = 'The project entry point exports app';
     const t1 = taskRepo.create({
       projectId: project.id,
       missionId: mission.id,
@@ -167,7 +166,7 @@ describe('[MOCKED_ORCHESTRATION] Autonomous Mission Runner Suite', () => {
       requiredRole: 'BACKEND_DEV',
       requiredSpecialization: 'NODEJS',
       dependencies: [],
-      acceptanceCriteria: ['Schema created'],
+      acceptanceCriteria: [criterion],
       filesAffected: ['src/schema.ts'],
       scopePolicy: 'OPEN_WORKSPACE'
     });
@@ -183,7 +182,7 @@ describe('[MOCKED_ORCHESTRATION] Autonomous Mission Runner Suite', () => {
       requiredRole: 'BACKEND_DEV',
       requiredSpecialization: 'NODEJS',
       dependencies: [t1.id],
-      acceptanceCriteria: ['Repository queries operational'],
+      acceptanceCriteria: [criterion],
       filesAffected: ['src/repository.ts'],
       scopePolicy: 'OPEN_WORKSPACE'
     });
@@ -199,7 +198,7 @@ describe('[MOCKED_ORCHESTRATION] Autonomous Mission Runner Suite', () => {
       requiredRole: 'BACKEND_DEV',
       requiredSpecialization: 'NODEJS',
       dependencies: [t2.id],
-      acceptanceCriteria: ['Domain service operational'],
+      acceptanceCriteria: [criterion],
       filesAffected: ['src/service.ts'],
       scopePolicy: 'OPEN_WORKSPACE'
     });
@@ -207,8 +206,14 @@ describe('[MOCKED_ORCHESTRATION] Autonomous Mission Runner Suite', () => {
     mission.plannedTaskIds = [t1.id, t2.id, t3.id];
     missionRepo.update(mission);
 
-    // 3. Execute Mission Autonomously
-    const result = await missionRunner.executeMission(mission.id, { autoDeliver: false });
+    // The mock adapter does not implement application features. Use a real fixture assertion
+    // for this scheduling test so all three tasks have verifiable acceptance evidence.
+    const result = await missionRunner.executeMission(mission.id, {
+      autoDeliver: false,
+      commands: { acceptanceTests: [{ criterion,
+        command: `node -e "require('assert').match(require('fs').readFileSync('src/index.ts','utf8'), /export const app/)"`
+      }] }
+    });
 
     // 4. Assertions
     assert.strictEqual(result.status, 'COMPLETED');

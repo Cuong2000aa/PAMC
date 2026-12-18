@@ -414,7 +414,8 @@ function detectSingleProject(dirPath: string): ScannedProject | null {
 
 /**
  * Scan a root folder (e.g. ~/Documents) and group umbrella multi-repo folders
- * (e.g. Delivery) and workspace sub-apps (e.g. Mobile_ACFC -> dominos-app, PPApp).
+ * (e.g. Delivery) and nested workspace sub-apps when present.
+ * Mobile apps are sibling repos: Mobile_ACFC, dominos-app, PPApp under Documents.
  */
 export function scanProjectsDirectory(rootPath: string, _maxDepth: number = 2): ScannedProject[] {
   const resolvedRoot = path.resolve(rootPath);
@@ -440,7 +441,7 @@ export function scanProjectsDirectory(rootPath: string, _maxDepth: number = 2): 
     const workspaceFiles = detectCodeWorkspaceInfo(fullPath);
 
     if (rootProject) {
-      // Monorepo / workspace project (e.g. Mobile_ACFC with root acfc-mobile-app + dominos-app, PPApp)
+      // Nested monorepo / workspace project (subfolders that are themselves apps)
       if (subProjects.length > 0) {
         const rootAppName = rootProject.remoteUrl
           ? rootProject.remoteUrl.replace(/\.git$/, '').split('/').pop() || rootProject.name

@@ -10,7 +10,7 @@ HOST="${PAMC_HOST:-127.0.0.1}"
 URL="http://${HOST}:${PORT}"
 
 # Ensure PATH includes common Node.js install locations (needed when launched from Finder/.app)
-export PATH="/Users/it/dev-tools/node/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.nvm/versions/node/$(ls -1 "$HOME/.nvm/versions/node" 2>/dev/null | tail -n 1)/bin:$PATH"
+export PATH="$HOME/.local/bin:/Users/it/dev-tools/node/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.nvm/versions/node/$(ls -1 "$HOME/.nvm/versions/node" 2>/dev/null | tail -n 1)/bin:$PATH"
 
 find_node() {
   if command -v node >/dev/null 2>&1; then

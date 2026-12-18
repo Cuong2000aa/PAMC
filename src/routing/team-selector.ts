@@ -54,17 +54,19 @@ export function selectAgentTeam(params: {
     throw new Error('selectAgentTeam requires at least one ready task profile');
   }
 
-  // Case 1: Multiple READY tasks with disjoint file scopes & satisfied parallel constraints
+  // Case 1: Multiple READY tasks with disjoint file scopes & explicitly satisfied parallel constraints (fail-closed)
   const checks = params.parallelChecks;
   const allParallelSafe =
     readyProfiles.length > 1 &&
     areFileScopesDisjoint(readyProfiles) &&
-    (!checks ||
-      (checks.dependencyReady &&
+    Boolean(
+      checks &&
+        checks.dependencyReady &&
         checks.quotaOk &&
         checks.concurrencyOk &&
         checks.fileLeaseOk &&
-        checks.resourceOk));
+        checks.resourceOk
+    );
 
   if (allParallelSafe && candidates.length >= 2) {
     const assignments: Array<{ taskId: string; agentId: string }> = [];
