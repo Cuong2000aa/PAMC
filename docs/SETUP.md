@@ -69,6 +69,16 @@ Tùy chọn hữu ích:
 | `CURSOR_API_KEY` hoặc `CURSOR_API_KEY_A` + `_B` | CLI Grok Build / Duo seats |
 | `PAMC_PREFERRED_PROVIDER=codex` + `PAMC_PREFERRED_PROVIDER_UNTIL` | Soft-bias Codex (Hands) có hạn |
 | `PAMC_S3_*` | Upload evidence lên R2/S3 (không bắt buộc) |
+| `PAMC_CF_AI_TOKEN` + `PAMC_CF_ACCOUNT_ID` (hoặc suy từ `PAMC_S3_ENDPOINT`) | Workers AI sidecar: tóm tắt handoff, polish Mission Learn, triage QA FAIL — **không** thay Grok/Codex |
+| `PAMC_CF_AI_MODEL` | Model mặc định `@cf/meta/llama-3.2-3b-instruct` |
+| `PAMC_CF_AI_TIMEOUT_MS` | Timeout REST inference (ms); mặc định `12000` — fail-open |
+| `PAMC_REQUIRE_HUMAN_HIGH_RISK=true` | Project **mới** bật Duyệt tay khi task HIGH/CRITICAL (mặc định **tắt** — ít dừng board hơn). Project hiện có được soft-migrate `requireHumanSignoffOnHighRisk=false` lúc start trừ khi env này = true. |
+
+**Cloudflare Workers AI (tuỳ chọn):** R2 chỉ lưu artifact; inference cần API Token riêng (Workers AI Read/Edit) trên [Workers AI → Use REST API](https://developers.cloudflare.com/workers-ai/get-started/rest-api/). Thiếu token → sidecar tắt, mission vẫn chạy bình thường (fail-open).
+
+**Duyệt tay:** mặc định ít hơn. Bật lại per-project qua `qualityPolicy.requireHumanSignoffOnHighRisk` (Settings/DB) khi làm prod nhạy. Gate grounding / SPEC_INVENTORY / REQUIREMENTS_STALE / delivery-blocked / quota vẫn giữ. Merge Bitbucket nhánh deploy vẫn do người.
+
+**Staffing:** lần đầu mở Pipeline (mission chưa chạy) → modal Auto theo PAMC hoặc chọn Grok/Codex từng phase → Xác nhận & Chạy (`phaseAgents` + `staffingConfirmedAt`). Không chỉnh lại trên card pipeline. Mission `COMPLETED` harvest brief → Project Memory.
 
 `.env` đã nằm trong `.gitignore` — **không** push secret lên git.
 
